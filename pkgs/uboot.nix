@@ -19,8 +19,9 @@ in
     (need "${rk}/patches/0001-Update-dram_sun50i_h616.c.patch")
     (need "${rk}/patches/0002-sunxi-axp717-charge-only-boot.patch")
   ];
-  BL31 = "${armTrustedFirmwareAllwinnerH616}/bl31.bin";
-  SCP = "/dev/null";
+  # Must be an environment variable: binman reads BL31 from the environment (as nixpkgs does for
+  # the H616 Orange Pi Zero 2).
+  env.BL31 = "${armTrustedFirmwareAllwinnerH616}/bl31.bin";
   filesToInstall = [ "u-boot-sunxi-with-spl.bin" ];
   extraMeta.platforms = [ "aarch64-linux" ];
 }).overrideAttrs (old: {

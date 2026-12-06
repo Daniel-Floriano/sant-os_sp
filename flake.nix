@@ -11,8 +11,8 @@
     # Upstream U-Boot, the version ROCKNIX's patches were written for.
     uboot-src = { url = "github:u-boot/u-boot/v2026.01"; flake = false; };
 
-    # Linux, the version ROCKNIX's H700 patch set currently targets.
-    linux-src = { url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz"; flake = false; };
+    # Linux, the version ROCKNIX's H700 patch set currently targets (ROCKNIX next, projects/ROCKNIX/packages/linux/package.mk, H700 case).
+    linux-src = { url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.5.tar.xz"; flake = false; };
   };
 
   outputs = { self, nixpkgs, rocknix, uboot-src, linux-src }:

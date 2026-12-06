@@ -1,4 +1,4 @@
-# Linux for the Anbernic RG35XX SP: mainline 7.2 + ROCKNIX's H700 patch set (this is what adds the
+# Linux for the Anbernic RG35XX SP: mainline 7.3.5 + ROCKNIX's H700 patch set (this is what adds the
 # display pipeline: DE33, TCON, PWM backlight, the generic MIPI panel driver), ROCKNIX's device
 # trees, and the panel init sequences built into the kernel as firmware.
 #
@@ -8,6 +8,8 @@
 #   - copy ROCKNIX's device trees (projects/ROCKNIX/devices/H700/linux/dts/allwinner) into the tree
 #   - build panel firmware in (the panel driver probes before the root filesystem is mounted)
 { lib, buildLinux, applyPatches, runCommand, perl, rocknix, linux-src
+  # Passed in by NixOS (boot.kernelPackages runs kernel.override with these); forward them to buildLinux.
+, kernelPatches ? [ ], features ? { }, randstructSeed ? ""
   # Patches that need ROCKNIX's out-of-tree joypad driver. The working H build skips them, and
   # mainline gpio-keys / adc-joystick keep the buttons working without it.
 , skipPatches ? [ "joypad" "0140-" "0150-" ]
@@ -28,15 +30,17 @@ let
   patchNames = lib.filter (n: !(skip n)) allPatchNames;
   patches = map (n: "${patchDir}/${n}") patchNames;
 
-  # Panel init sequences ("*.panel"). They live somewhere under ROCKNIX's H700 device folder; if
-  # they are not there, look through the rest of ROCKNIX's projects folder.
+  # Panel init sequences ("*.panel"). ROCKNIX keeps them in its kernel-firmware package (its linux
+  # package.mk copies them from there into EXTRA_FIRMWARE for the H700). The panel driver asks for
+  # "panels/<compatible>.panel"; the SP v1 panel uses "anbernic,rg35xx-plus-panel", v2 has its own.
+  # If ROCKNIX moves them, fall back to searching its whole projects folder.
+  panelDir = "${rocknix}/projects/ROCKNIX/packages/linux-firmware/kernel-firmware/extra-firmware/panels";
   findPanels = root:
     lib.filter (f: lib.hasSuffix ".panel" f) (lib.filesystem.listFilesRecursive root);
   panelFiles =
-    let inH700 = findPanels h700;
-    in if inH700 != [ ] then inH700
-       else lib.warn "sant-os: no .panel files under ${h700}; searching all of ROCKNIX (slow)"
-         (findPanels "${rocknix}/projects/ROCKNIX");
+    if builtins.pathExists panelDir && findPanels panelDir != [ ] then findPanels panelDir
+    else lib.warn "sant-os: no .panel files in ${panelDir}; searching all of ROCKNIX (slow)"
+      (findPanels "${rocknix}/projects/ROCKNIX");
   panelNames = lib.unique (map (f: "panels/${baseNameOf f}") panelFiles);
 
   panelFirmware = runCommand "sant-panel-firmware" { } ''
@@ -45,7 +49,7 @@ let
   '';
 
   patchedSrc = applyPatches {
-    name = "linux-7.2-rocknix-h700";
+    name = "linux-7.3.5-rocknix-h700";
     src = linux-src;
     inherit patches;
     nativeBuildInputs = [ perl ];
@@ -73,8 +77,9 @@ let
     '';
   };
   kernel = buildLinux {
-    version = "7.2";
-    modDirVersion = "7.2.0";
+    inherit kernelPatches features randstructSeed;
+    version = "7.3.5";
+    modDirVersion = "7.3.5";
     src = patchedSrc;
 
     # Keep going if an option name below does not exist in this kernel; the README says how to check.
@@ -83,51 +88,51 @@ let
 
     structuredExtraConfig = with lib.kernel; {
       # Display pipeline, built in so the console shows up before the root filesystem is mounted.
-      DRM_SUN4I = yes;
-      DRM_SUN8I_MIXER = yes;
-      DRM_SUN8I_TCON_TOP = yes;
-      DRM_PANEL_MIPI = option yes;                 # ROCKNIX's generic MIPI panel driver
-      DRM_PANEL_NEWVISION_NV3052C = no;
-      DRM_PANEL_MIPI_DBI = no;
-      BACKLIGHT_PWM = yes;
-      PWM_SUN8I = option yes;
-      DRM_FBDEV_EMULATION = yes;
-      FRAMEBUFFER_CONSOLE = yes;
-      FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER = no;  # show the console immediately
-      FONT_8x16 = yes;                             # 640x480 screen -> an 80x30 text console
+      DRM_SUN4I = lib.mkForce yes;
+      DRM_SUN8I_MIXER = lib.mkForce yes;
+      DRM_SUN8I_TCON_TOP = lib.mkForce yes;
+      DRM_PANEL_MIPI = lib.mkForce (option yes);                 # ROCKNIX's generic MIPI panel driver
+      DRM_PANEL_NEWVISION_NV3052C = lib.mkForce no;
+      DRM_PANEL_MIPI_DBI = lib.mkForce no;
+      BACKLIGHT_PWM = lib.mkForce yes;
+      PWM_SUN8I = lib.mkForce (option yes);
+      DRM_FBDEV_EMULATION = lib.mkForce yes;
+      FRAMEBUFFER_CONSOLE = lib.mkForce yes;
+      FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER = lib.mkForce no;  # show the console immediately (nixpkgs defaults it to y)
+      FONT_8x16 = lib.mkForce yes;                             # 640x480 screen -> an 80x30 text console
 
       # Panel init sequences, compiled in as firmware.
       EXTRA_FIRMWARE = freeform (lib.concatStringsSep " " panelNames);
       EXTRA_FIRMWARE_DIR = freeform "${panelFirmware}";
 
       # Storage and filesystems, built in (no modules needed to reach the root filesystem).
-      MMC_SUNXI = yes;
-      EXT4_FS = yes;
-      VFAT_FS = yes;
-      FAT_FS = yes;
-      NLS_CODEPAGE_437 = yes;
-      NLS_ISO8859_1 = yes;
+      MMC_SUNXI = lib.mkForce yes;
+      EXT4_FS = lib.mkForce yes;
+      VFAT_FS = lib.mkForce yes;
+      FAT_FS = lib.mkForce yes;
+      NLS_CODEPAGE_437 = lib.mkForce yes;
+      NLS_ISO8859_1 = lib.mkForce yes;
 
       # Buttons, and the virtual keyboard that sant-pad creates.
-      KEYBOARD_GPIO = yes;
-      INPUT_EVDEV = yes;
-      INPUT_UINPUT = yes;
-      INPUT_JOYSTICK = yes;
-      JOYSTICK_ADC = option yes;
+      KEYBOARD_GPIO = lib.mkForce yes;
+      INPUT_EVDEV = lib.mkForce yes;
+      INPUT_UINPUT = lib.mkForce yes;
+      INPUT_JOYSTICK = lib.mkForce yes;
+      JOYSTICK_ADC = lib.mkForce (option yes);
 
       # Lets the running system write the kernel's final .config to the SD card (see README), which
       # shows which of the options above were really applied.
-      IKCONFIG = yes;
-      IKCONFIG_PROC = yes;
+      IKCONFIG = lib.mkForce yes;
+      IKCONFIG_PROC = lib.mkForce yes;
     };
 
+    # What was applied, for the CI report (nix eval .#lib.santInfo). Kept in passthru so it survives
+    # the kernel.override that NixOS applies.
+    extraPassthru.santInfo = {
+      applied = patchNames;
+      skipped = lib.filter skip allPatchNames;
+      panelFiles = panelNames;
+    };
   };
 in
-# What was applied, for the CI report (nix eval .#lib.santInfo).
-kernel // {
-  santInfo = {
-    applied = patchNames;
-    skipped = lib.filter skip allPatchNames;
-    panelFiles = panelNames;
-  };
-}
+kernel

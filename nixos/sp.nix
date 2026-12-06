@@ -4,7 +4,8 @@
 
 let
   uboot = pkgs.callPackage ../pkgs/uboot.nix { inherit rocknix uboot-src; };
-  kernel = pkgs.callPackage ../pkgs/kernel.nix { inherit rocknix linux-src; };
+  # kernelPatches = [ ] stops callPackage filling it with nixpkgs' own kernelPatches set.
+  kernel = pkgs.callPackage ../pkgs/kernel.nix { inherit rocknix linux-src; kernelPatches = [ ]; };
   santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
   santOs = pkgs.writeScriptBin "sant-os" (builtins.readFile ../sant-os.sh);
 
@@ -133,8 +134,9 @@ in
   # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
   fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "fmask=0133" "dmask=0022" ];
 
+  image.baseName = "santos-rg35xx-sp";
+
   sdImage = {
-    imageBaseName = "santos-rg35xx-sp";
     compressImage = false;
     firmwareSize = 512;
     firmwarePartitionName = "SANTOS";
