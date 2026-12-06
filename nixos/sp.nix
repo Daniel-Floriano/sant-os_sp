@@ -72,7 +72,10 @@ in
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;   # fallback boot path (see README)
   boot.initrd.includeDefaultModules = false;                # everything needed is built into the kernel
-  boot.initrd.availableKernelModules = [ ];
+  # mkForce: the sd-image profile pulls in a long list of PC storage modules (3w-9xxx, ...) that
+  # this kernel does not build, and the initrd build stops at the first missing one.
+  boot.initrd.availableKernelModules = lib.mkForce [ ];
+  boot.initrd.kernelModules = lib.mkForce [ ];
 
   # Used by the extlinux fallback; the boot.scr path picks the device tree itself.
   hardware.deviceTree = { enable = true; name = "allwinner/${dtbV1}"; };
