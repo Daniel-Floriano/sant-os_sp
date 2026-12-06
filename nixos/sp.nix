@@ -7,13 +7,13 @@ let
   # kernelPatches = [ ] stops callPackage filling it with nixpkgs' own kernelPatches set.
   kernel = pkgs.callPackage ../pkgs/kernel.nix { inherit rocknix linux-src; kernelPatches = [ ]; };
   santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
-  santOs = pkgs.writeScriptBin "sant-os" (builtins.readFile ../sant-os.sh);
+  santOs = pkgs.writeScriptBin "sant_os" (builtins.readFile ../sant-os.sh);
 
   toplevel = config.system.build.toplevel;
 
   # Written to the SD card's FAT partition (readable on a Mac or PC) a few times after boot. If the
   # screen stays black but Linux is running, these files say why. See FLASH-AND-BOOT.md.
-  bootlog = pkgs.writeShellScript "santos-bootlog" ''
+  bootlog = pkgs.writeShellScript "sant_os-bootlog" ''
     d=/boot/firmware
     mountpoint -q "$d" || exit 0
     for delay in 0 20 60; do
@@ -43,7 +43,7 @@ let
 
   # U-Boot script. Modeled on the boot.scr of the working RG35XX-H build (rg35xxh-debian13):
   # load the device tree, the kernel Image and the initrd from the first (FAT) partition, then booti.
-  bootCmd = pkgs.writeText "santos-boot.cmd" ''
+  bootCmd = pkgs.writeText "sant_os-boot.cmd" ''
     # Sant OS boot script for the Anbernic RG35XX SP (H700)
     setenv fdtfile ${dtbV1}
     if test -e mmc 0:1 panel-v2; then setenv fdtfile ${dtbV2}; fi
@@ -59,7 +59,7 @@ in
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
-  networking.hostName = "santos";
+  networking.hostName = "sant_os";
 
   # ---- kernel and boot -------------------------------------------------------------------
   boot.kernelPackages = pkgs.linuxPackagesFor kernel;
@@ -99,7 +99,7 @@ in
   programs.bash.loginShellInit = ''
     if [ "$(tty)" = /dev/tty1 ]; then
       export SANT_ROOT=/boot/firmware/sant-files
-      sant-os
+      sant_os
     fi
   '';
 
@@ -117,7 +117,7 @@ in
     };
   };
 
-  systemd.services.santos-bootlog = {
+  systemd.services.sant_os-bootlog = {
     description = "Sant OS: copy boot diagnostics to the SD card";
     wantedBy = [ "multi-user.target" ];
     wants = [ "boot-firmware.mount" ];
@@ -134,12 +134,12 @@ in
   # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
   fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "fmask=0133" "dmask=0022" ];
 
-  image.baseName = "santos-rg35xx-sp";
+  image.baseName = "sant_os-rg35xx-sp";
 
   sdImage = {
     compressImage = false;
     firmwareSize = 512;
-    firmwarePartitionName = "SANTOS";
+    firmwarePartitionName = "SANT_OS";
 
     populateFirmwareCommands = ''
       mkdir -p ./firmware/dtbs ./firmware/sant-files

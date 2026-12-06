@@ -101,13 +101,13 @@ jobs:
           set -euo pipefail
           mkdir dist
           img=$(ls result-image/sd-image/*.img)
-          xz -T0 -6 -c "$img" > dist/santos-rg35xx-sp.img.xz
-          (cd dist && sha256sum santos-rg35xx-sp.img.xz > santos-rg35xx-sp.img.xz.sha256)
+          xz -T0 -6 -c "$img" > dist/sant_os-rg35xx-sp.img.xz
+          (cd dist && sha256sum sant_os-rg35xx-sp.img.xz > sant_os-rg35xx-sp.img.xz.sha256)
           cp verify-report.txt flake.lock dist/
           ls -lh dist
           {
             echo "### Image ready"
-            echo "Download the artifact **santos-rg35xx-sp-image** below, unzip it, and flash \`santos-rg35xx-sp.img.xz\` (see FLASH-AND-BOOT.md)."
+            echo "Download the artifact **sant_os-rg35xx-sp-image** below, unzip it, and flash \`sant_os-rg35xx-sp.img.xz\` (see FLASH-AND-BOOT.md)."
             echo '```'
             cat verify-report.txt
             echo '```'
@@ -115,7 +115,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: santos-rg35xx-sp-image
+          name: sant_os-rg35xx-sp-image
           path: dist/*
           compression-level: 0
           retention-days: 30
