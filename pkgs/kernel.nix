@@ -94,6 +94,7 @@ let
       DRM_PANEL_MIPI = lib.mkForce (option yes);                 # ROCKNIX's generic MIPI panel driver
       DRM_PANEL_NEWVISION_NV3052C = lib.mkForce no;
       DRM_PANEL_MIPI_DBI = lib.mkForce no;
+      BACKLIGHT_CLASS_DEVICE = lib.mkForce yes;  # nixpkgs makes it a module, which caps the panel driver at m
       BACKLIGHT_PWM = lib.mkForce yes;
       PWM_SUN8I = lib.mkForce (option yes);
       DRM_FBDEV_EMULATION = lib.mkForce yes;
