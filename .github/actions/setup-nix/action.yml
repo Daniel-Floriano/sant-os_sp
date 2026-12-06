@@ -1,0 +1,26 @@
+name: Set up Nix
+description: Single-user Nix with flakes enabled, for a CI machine.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        sudo mkdir -m 0755 /nix
+        sudo chown "$(id -u):$(id -g)" /nix
+        curl -fsSL https://nixos.org/nix/install | sh -s -- --no-daemon --yes
+        mkdir -p "$HOME/.config/nix"
+        {
+          echo "experimental-features = nix-command flakes"
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Nix's sandbox needs.
+          echo "sandbox = false"
+          echo "accept-flake-config = true"
+          echo "max-jobs = auto"
+          # Authenticated GitHub downloads avoid the anonymous rate limit when fetching ROCKNIX and U-Boot.
+          echo "access-tokens = github.com=${GH_TOKEN}"
+        } > "$HOME/.config/nix/nix.conf"
+        echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+        . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+        nix --version

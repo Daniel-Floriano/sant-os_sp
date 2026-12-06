@@ -1,0 +1,227 @@
+/*
+ * sant-pad: turns the handheld's gamepad buttons into keyboard keys, so the Linux
+ * console (and Sant OS) can be driven with the D-pad.
+ *
+ * It reads the button devices through evdev and replays them as a virtual
+ * keyboard through uinput. The mapping is the table below; change it there.
+ *
+ *   D-pad -> arrow keys      A -> Enter        B -> Backspace
+ *   Start -> Enter           Select -> Backspace
+ *   L -> Page Up             R -> Page Down
+ *
+ * (Linux names the right-hand face button BTN_EAST and the bottom one BTN_SOUTH.
+ * On the Anbernic layout A is the right one and B the bottom one.)
+ *
+ * Usage: sant-pad                 run (needs root, or access to /dev/uinput and /dev/input)
+ *        sant-pad --log FILE      also record every button/switch event, and the list of input
+ *                                 devices, in FILE, so the real button codes can be read later
+ *        sant-pad --map           print the mapping and exit
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+struct map { int from; int to; const char *name; };
+
+static const struct map MAP[] = {
+    { BTN_DPAD_UP,    KEY_UP,        "D-pad up    -> Up" },
+    { BTN_DPAD_DOWN,  KEY_DOWN,      "D-pad down  -> Down" },
+    { BTN_DPAD_LEFT,  KEY_LEFT,      "D-pad left  -> Left" },
+    { BTN_DPAD_RIGHT, KEY_RIGHT,     "D-pad right -> Right" },
+    { BTN_EAST,       KEY_ENTER,     "A (east)    -> Enter" },
+    { BTN_SOUTH,      KEY_BACKSPACE, "B (south)   -> Backspace" },
+    { BTN_START,      KEY_ENTER,     "Start       -> Enter" },
+    { BTN_SELECT,     KEY_BACKSPACE, "Select      -> Backspace" },
+    { BTN_TL,         KEY_PAGEUP,    "L           -> Page Up" },
+    { BTN_TR,         KEY_PAGEDOWN,  "R           -> Page Down" },
+};
+#define NMAP ((int)(sizeof MAP / sizeof MAP[0]))
+
+#define MAXDEV 16
+static char opened[MAXDEV][64];
+static char names[MAXDEV][96];
+static int  fds[MAXDEV];
+static int  is_gamepad[MAXDEV];      /* 1 = translated to keys; 0 = only logged (volume keys, lid, ...) */
+static int  ndev;
+static int  ufd = -1;
+static volatile sig_atomic_t stop;
+static FILE *logfp;
+static int  log_budget = 600;        /* keep the log small */
+
+static int bit_set(const unsigned char *bits, int bit) { return (bits[bit / 8] >> (bit % 8)) & 1; }
+
+/* Write one line to the log file (if there is one) and force it to the card, so it survives a power-off. */
+static void log_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void log_printf(const char *fmt, ...)
+{
+    if (!logfp) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(logfp, fmt, ap);
+    va_end(ap);
+    fflush(logfp);
+    fsync(fileno(logfp));
+}
+
+static void log_event(int i, const struct input_event *ev)
+{
+    if (!logfp || log_budget <= 0) return;
+    if (ev->type != EV_KEY && ev->type != EV_ABS && ev->type != EV_SW) return;
+    log_printf("%s: type=%u code=%u (0x%x) value=%d\n", names[i], ev->type, ev->code, ev->code, ev->value);
+    log_budget--;
+}
+
+static int map_code(int code)
+{
+    for (int i = 0; i < NMAP; i++)
+        if (MAP[i].from == code) return MAP[i].to;
+    return 0;
+}
+
+static void emit(int type, int code, int value)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = (unsigned short)type;
+    ev.code = (unsigned short)code;
+    ev.value = value;
+    if (write(ufd, &ev, sizeof ev) < 0) perror("sant-pad: uinput write");
+}
+
+static void press(int key, int value)
+{
+    emit(EV_KEY, key, value);
+    emit(EV_SYN, SYN_REPORT, 0);
+}
+
+static int setup_uinput(void)
+{
+    ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (ufd < 0) ufd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK);
+    if (ufd < 0) { perror("sant-pad: open uinput (is CONFIG_INPUT_UINPUT on?)"); return -1; }
+
+    ioctl(ufd, UI_SET_EVBIT, EV_KEY);
+    ioctl(ufd, UI_SET_EVBIT, EV_SYN);
+    ioctl(ufd, UI_SET_EVBIT, EV_REP);          /* the kernel then repeats held keys for us */
+    for (int i = 0; i < NMAP; i++) ioctl(ufd, UI_SET_KEYBIT, MAP[i].to);
+
+    struct uinput_setup us;
+    memset(&us, 0, sizeof us);
+    us.id.bustype = BUS_VIRTUAL;
+    us.id.vendor  = 0x5a17;
+    us.id.product = 0x0001;
+    snprintf(us.name, UINPUT_MAX_NAME_SIZE, "sant-pad");
+    if (ioctl(ufd, UI_DEV_SETUP, &us) < 0 || ioctl(ufd, UI_DEV_CREATE) < 0) {
+        perror("sant-pad: create virtual keyboard");
+        return -1;
+    }
+    return 0;
+}
+
+/* A button device: it can report BTN_DPAD_* / A / B / Start, or a D-pad "hat". */
+static int is_pad(int fd)
+{
+    unsigned char keys[KEY_MAX / 8 + 1], abs[ABS_MAX / 8 + 1];
+    memset(keys, 0, sizeof keys);
+    memset(abs, 0, sizeof abs);
+    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs);
+    return bit_set(keys, BTN_DPAD_UP) || bit_set(keys, BTN_EAST) || bit_set(keys, BTN_SOUTH) ||
+           bit_set(keys, BTN_START)   || bit_set(abs, ABS_HAT0X);
+}
+
+static void scan(void)
+{
+    for (int n = 0; n < 32 && ndev < MAXDEV; n++) {
+        char path[64];
+        int known = 0;
+        snprintf(path, sizeof path, "/dev/input/event%d", n);
+        for (int i = 0; i < ndev; i++) if (strcmp(opened[i], path) == 0) known = 1;
+        if (known) continue;
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        char name[128] = "";
+        ioctl(fd, EVIOCGNAME(sizeof name), name);
+        if (strcmp(name, "sant-pad") == 0) { close(fd); continue; }   /* never read our own output */
+        int pad = is_pad(fd);
+        if (pad || logfp) {                                            /* with a log, watch every device */
+            fprintf(stderr, "sant-pad: %s %s (%s)\n", pad ? "using" : "watching", path, name);
+            log_printf("device %s name=\"%s\" gamepad=%d\n", path, name, pad);
+            snprintf(opened[ndev], sizeof opened[ndev], "%s", path);
+            snprintf(names[ndev], sizeof names[ndev], "%s", name);
+            is_gamepad[ndev] = pad;
+            fds[ndev++] = fd;
+        } else {
+            close(fd);
+        }
+    }
+}
+
+static void on_signal(int sig) { (void)sig; stop = 1; }
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "--map") == 0) {
+        for (int i = 0; i < NMAP; i++) printf("%s\n", MAP[i].name);
+        return 0;
+    }
+    for (int a = 1; a + 1 < argc; a++) {
+        if (strcmp(argv[a], "--log") == 0) {
+            logfp = fopen(argv[a + 1], "a");
+            if (!logfp) perror("sant-pad: cannot open the log file (continuing without it)");
+        }
+    }
+
+    signal(SIGTERM, on_signal);
+    signal(SIGINT, on_signal);
+    if (setup_uinput() < 0) return 1;
+    log_printf("sant-pad started\n");
+
+    int hat_x = 0, hat_y = 0;
+    while (!stop) {
+        scan();                                  /* devices can show up late; look again every pass */
+        struct pollfd pf[MAXDEV];
+        for (int i = 0; i < ndev; i++) { pf[i].fd = fds[i]; pf[i].events = POLLIN; pf[i].revents = 0; }
+        int r = poll(pf, (nfds_t)ndev, 2000);
+        if (r < 0 && errno != EINTR) break;
+        for (int i = 0; i < ndev && r > 0; i++) {
+            if (!(pf[i].revents & POLLIN)) continue;
+            struct input_event ev;
+            while (read(fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                log_event(i, &ev);
+                if (!is_gamepad[i]) continue;                            /* logged only */
+                if (ev.type == EV_KEY && ev.value != 2) {               /* ignore the source's own repeats */
+                    int key = map_code(ev.code);
+                    if (key) press(key, ev.value);
+                } else if (ev.type == EV_ABS && ev.code == ABS_HAT0X) {
+                    int v = ev.value < 0 ? -1 : ev.value > 0 ? 1 : 0;
+                    if (hat_x != v) {
+                        if (hat_x) press(hat_x < 0 ? KEY_LEFT : KEY_RIGHT, 0);
+                        if (v)     press(v < 0 ? KEY_LEFT : KEY_RIGHT, 1);
+                        hat_x = v;
+                    }
+                } else if (ev.type == EV_ABS && ev.code == ABS_HAT0Y) {
+                    int v = ev.value < 0 ? -1 : ev.value > 0 ? 1 : 0;
+                    if (hat_y != v) {
+                        if (hat_y) press(hat_y < 0 ? KEY_UP : KEY_DOWN, 0);
+                        if (v)     press(v < 0 ? KEY_UP : KEY_DOWN, 1);
+                        hat_y = v;
+                    }
+                }
+            }
+        }
+    }
+    ioctl(ufd, UI_DEV_DESTROY);
+    close(ufd);
+    return 0;
+}

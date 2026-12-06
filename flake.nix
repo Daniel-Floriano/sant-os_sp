@@ -1,0 +1,39 @@
+{
+  description = "Sant OS on the Anbernic RG35XX SP: NixOS built from the ROCKNIX H700 recipe";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    # ROCKNIX: where the U-Boot patches and defconfig, the kernel patch set, the device trees and
+    # the panel firmware come from. flake.lock pins the exact commit.
+    rocknix = { url = "github:ROCKNIX/distribution/next"; flake = false; };
+
+    # Upstream U-Boot, the version ROCKNIX's patches were written for.
+    uboot-src = { url = "github:u-boot/u-boot/v2026.01"; flake = false; };
+
+    # Linux, the version ROCKNIX's H700 patch set currently targets.
+    linux-src = { url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz"; flake = false; };
+  };
+
+  outputs = { self, nixpkgs, rocknix, uboot-src, linux-src }:
+    let
+      system = "aarch64-linux";
+      sp = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { inherit rocknix uboot-src linux-src; };
+        modules = [ ./nixos/sp.nix ];
+      };
+    in {
+      nixosConfigurations.sp = sp;
+
+      # Which ROCKNIX patches and panel files the kernel build picked up (used by the CI report).
+      lib.santInfo = sp.config.boot.kernelPackages.kernel.santInfo;
+
+      packages.${system} = {
+        default = sp.config.system.build.sdImage;
+        sdImage = sp.config.system.build.sdImage;
+        uboot = sp.pkgs.callPackage ./pkgs/uboot.nix { inherit rocknix uboot-src; };
+        kernel = sp.config.boot.kernelPackages.kernel;
+      };
+    };
+}

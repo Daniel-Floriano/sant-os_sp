@@ -1,0 +1,171 @@
+# NixOS for the Anbernic RG35XX SP: boots to Sant OS on the built-in screen, driven by the buttons.
+# Deliberately minimal: no network, no audio, no suspend. Just boot, display, buttons, Sant OS.
+{ config, lib, pkgs, modulesPath, rocknix, uboot-src, linux-src, ... }:
+
+let
+  uboot = pkgs.callPackage ../pkgs/uboot.nix { inherit rocknix uboot-src; };
+  kernel = pkgs.callPackage ../pkgs/kernel.nix { inherit rocknix linux-src; };
+  santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
+  santOs = pkgs.writeScriptBin "sant-os" (builtins.readFile ../sant-os.sh);
+
+  toplevel = config.system.build.toplevel;
+
+  # Written to the SD card's FAT partition (readable on a Mac or PC) a few times after boot. If the
+  # screen stays black but Linux is running, these files say why. See FLASH-AND-BOOT.md.
+  bootlog = pkgs.writeShellScript "santos-bootlog" ''
+    d=/boot/firmware
+    mountpoint -q "$d" || exit 0
+    for delay in 0 20 60; do
+      sleep "$delay"
+      dmesg > "$d/dmesg.txt" 2>&1
+      cat /proc/bus/input/devices > "$d/input-devices.txt" 2>&1
+      {
+        echo "kernel: $(uname -a)"
+        echo; echo "cmdline: $(cat /proc/cmdline)"
+        echo; echo "--- /dev/input /dev/dri /dev/fb* ---"; ls -l /dev/input /dev/dri /dev/fb* 2>&1
+        echo; echo "--- block devices ---"; lsblk 2>&1
+        echo; echo "--- memory ---"; free -m 2>&1
+        echo; echo "--- failed units ---"; systemctl --failed --no-pager 2>&1
+      } > "$d/system-info.txt"
+      if [ -r /proc/config.gz ]; then zcat /proc/config.gz > "$d/kernel-config.txt"; fi
+      journalctl -b --no-pager > "$d/journal.txt" 2>&1
+      sync
+    done
+  '';
+
+  mkimage = "${pkgs.buildPackages.ubootTools}/bin/mkimage";
+
+  # ROCKNIX ships one device tree per panel revision of the SP. Default is the original panel;
+  # an empty file named "panel-v2" on the SD card's FAT partition selects the v2 panel.
+  dtbV1 = "sun50i-h700-anbernic-rg35xx-sp.dtb";
+  dtbV2 = "sun50i-h700-anbernic-rg35xx-sp-v2-panel.dtb";
+
+  # U-Boot script. Modeled on the boot.scr of the working RG35XX-H build (rg35xxh-debian13):
+  # load the device tree, the kernel Image and the initrd from the first (FAT) partition, then booti.
+  bootCmd = pkgs.writeText "santos-boot.cmd" ''
+    # Sant OS boot script for the Anbernic RG35XX SP (H700)
+    setenv fdtfile ${dtbV1}
+    if test -e mmc 0:1 panel-v2; then setenv fdtfile ${dtbV2}; fi
+    setenv bootargs "init=${toplevel}/init ${lib.concatStringsSep " " config.boot.kernelParams}"
+    fatload mmc 0:1 0x4a000000 dtbs/''${fdtfile}
+    fatload mmc 0:1 0x42000000 Image
+    fatload mmc 0:1 0x4b000000 initrd
+    booti 0x42000000 0x4b000000:''${filesize} 0x4a000000
+  '';
+in
+{
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
+
+  nixpkgs.hostPlatform = "aarch64-linux";
+  system.stateVersion = "25.11";
+  networking.hostName = "santos";
+
+  # ---- kernel and boot -------------------------------------------------------------------
+  boot.kernelPackages = pkgs.linuxPackagesFor kernel;
+  boot.kernelParams = [
+    "console=tty0"                      # the built-in screen
+    "console=ttyS0,115200"              # the UART header, for debugging
+    "earlycon=uart8250,mmio32,0x05000000"
+  ];
+  boot.consoleLogLevel = 7;             # chatty while we are bringing the board up
+  boot.loader.grub.enable = false;
+  boot.loader.generic-extlinux-compatible.enable = true;   # fallback boot path (see README)
+  boot.initrd.includeDefaultModules = false;                # everything needed is built into the kernel
+  boot.initrd.availableKernelModules = [ ];
+
+  # Used by the extlinux fallback; the boot.scr path picks the device tree itself.
+  hardware.deviceTree = { enable = true; name = "allwinner/${dtbV1}"; };
+
+  # ---- the screen: an 80x30 text console -------------------------------------------------
+  console = { earlySetup = false; keyMap = "us"; };
+  i18n.defaultLocale = "C.UTF-8";
+
+  # ---- users and auto-start --------------------------------------------------------------
+  users.users.player = {
+    isNormalUser = true;
+    extraGroups = [ "wheel" "input" "video" ];
+    initialPassword = "";
+  };
+  users.users.root.initialPassword = "";    # no network on this image; set real passwords before adding one
+  security.sudo.wheelNeedsPassword = false;
+  services.getty.autologinUser = "player";
+
+  environment.systemPackages = [ santOs santPad pkgs.nano ];
+  environment.defaultPackages = lib.mkForce [ ];
+  documentation.enable = false;
+
+  # Sant OS on the main screen. Quitting it (q) drops to a shell.
+  programs.bash.loginShellInit = ''
+    if [ "$(tty)" = /dev/tty1 ]; then
+      export SANT_ROOT=/boot/firmware/sant-files
+      sant-os
+    fi
+  '';
+
+  # The buttons become keyboard keys.
+  # --log records every button press (with its real event code) in button-log.txt on the FAT partition.
+  systemd.services.sant-pad = {
+    description = "Sant OS: gamepad buttons as keyboard keys";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "boot-firmware.mount" ];
+    after = [ "boot-firmware.mount" ];
+    serviceConfig = {
+      ExecStart = "${santPad}/bin/sant-pad --log /boot/firmware/button-log.txt";
+      Restart = "always";
+      RestartSec = 2;
+    };
+  };
+
+  systemd.services.santos-bootlog = {
+    description = "Sant OS: copy boot diagnostics to the SD card";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "boot-firmware.mount" ];
+    after = [ "boot-firmware.mount" ];
+    path = [ pkgs.util-linux pkgs.coreutils pkgs.gzip pkgs.procps config.systemd.package ];
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = bootlog;
+    };
+  };
+
+  # ---- the SD card -----------------------------------------------------------------------
+  # Partition 1 is FAT so you can read and write it from a Mac or PC: boot files, plus a
+  # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
+  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "fmask=0133" "dmask=0022" ];
+
+  sdImage = {
+    imageBaseName = "santos-rg35xx-sp";
+    compressImage = false;
+    firmwareSize = 512;
+    firmwarePartitionName = "SANTOS";
+
+    populateFirmwareCommands = ''
+      mkdir -p ./firmware/dtbs ./firmware/sant-files
+      cp ${toplevel}/kernel ./firmware/Image
+      cp ${toplevel}/initrd ./firmware/initrd
+      cp ${kernel}/dtbs/allwinner/${dtbV1} ./firmware/dtbs/
+      if [ -f ${kernel}/dtbs/allwinner/${dtbV2} ]; then
+        cp ${kernel}/dtbs/allwinner/${dtbV2} ./firmware/dtbs/
+      fi
+      cp ${bootCmd} ./firmware/boot.cmd
+      ${mkimage} -A arm64 -O linux -T script -C none -d ${bootCmd} ./firmware/boot.scr
+      cat > ./firmware/sant-files/README.txt <<'TXT'
+      Put your files in this folder (.vcf .ics .csv .md .txt .mkv .flac .ffv1).
+      Sant OS reads them from here.
+      TXT
+    '';
+
+    # The root filesystem also carries a normal NixOS boot menu (extlinux), used as a fallback.
+    populateRootCommands = ''
+      mkdir -p ./files/boot
+      ${config.boot.loader.generic-extlinux-compatible.populateCmd} -c ${toplevel} -d ./files/boot
+    '';
+
+    # The Allwinner boot ROM looks for U-Boot's SPL 8 KiB into the card (the same place ROCKNIX
+    # and the working RG35XX-H build put it). The first partition starts at 8 MiB, so they don't overlap.
+    postBuildCommands = ''
+      dd if=${uboot}/u-boot-sunxi-with-spl.bin of=$img bs=1024 seek=8 conv=notrunc
+      ${pkgs.util-linux}/bin/sfdisk --activate $img 1 2 || true
+    '';
+  };
+}
