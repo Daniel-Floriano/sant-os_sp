@@ -1,0 +1,87 @@
+# The kiosk display (sant_os.display = "kiosk", the default): Sant OS runs in the foot terminal,
+# full screen under cage (a one-window Wayland compositor). Same text program as on the console,
+# but with real fonts: OpenDyslexic Mono, colour emoji (Noto Color Emoji), and pictures drawn
+# with sixel graphics. Software rendering (pixman), so no GPU driver or Mesa is needed.
+{ config, lib, pkgs, ... }:
+
+let
+  fonts = pkgs.callPackage ../pkgs/opendyslexic-mono-psf.nix { };
+
+  # cage without Xwayland: no X11 programs here, and it keeps X and GTK out of the image.
+  wlroots = pkgs.wlroots_0_20.override { enableXWayland = false; };
+  cage = pkgs.cage.override { wlroots_0_20 = wlroots; xwayland = null; };
+
+  # Only the one DejaVu face, for the symbols OpenDyslexic Mono lacks (▲ ▼ ← → ↑ ↓ and so on).
+  dejavuMono = pkgs.runCommand "dejavu-sans-mono" { } ''
+    install -Dm444 ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf $out/share/fonts/truetype/DejaVuSansMono.ttf
+  '';
+
+  # What foot runs: Sant OS; quitting it (q) leaves a shell, for looking around.
+  session = pkgs.writeShellScript "sant_os-session" ''
+    export SANT_ROOT=/boot/firmware/sant-files
+    sant_os
+    exec ${pkgs.bashInteractive}/bin/bash -l
+  '';
+
+  # 640x480 at 8x16 pixels per cell: an 80x30 screen, the same grid as the text console.
+  footIni = pkgs.writeText "foot.ini" ''
+    [main]
+    font=OpenDyslexicMono:pixelsize=11,DejaVu Sans Mono:pixelsize=11,Noto Color Emoji:pixelsize=11
+    dpi-aware=no
+    line-height=12
+    pad=0x0 center
+    [scrollback]
+    lines=0
+    [cursor]
+    blink=no
+    [csd]
+    preferred=none
+    [colors-dark]
+    background=000000
+    foreground=ffffff
+  '';
+in
+lib.mkIf (config.sant_os.display == "kiosk") {
+  services.cage = {
+    enable = true;
+    package = cage;
+    user = "player";
+    program = "${pkgs.foot}/bin/foot --config=${footIni} ${session}";
+    environment = {
+      WLR_RENDERER = "pixman";              # software rendering: no GPU driver needed
+      WLR_LIBINPUT_NO_DEVICES = "1";        # start even before the buttons' virtual keyboard exists
+    };
+  };
+  systemd.services."cage-tty1" = {
+    wants = [ "boot-firmware.mount" ];
+    after = [ "boot-firmware.mount" ];
+    serviceConfig = { Restart = "always"; RestartSec = 2; };
+    # If the kiosk cannot start (three failures in two minutes, say the display will not do KMS),
+    # fall back to Sant OS on the text console, so the screen is never left black. Its log is in
+    # journal.txt on the SD card (copied there by sant_os-bootlog).
+    unitConfig = { StartLimitIntervalSec = 120; StartLimitBurst = 3; OnFailure = [ "sant_os-console.service" ]; };
+  };
+  systemd.services.sant_os-console = {
+    description = "Sant OS on the text console (the kiosk's fallback)";
+    conflicts = [ "getty@tty1.service" ];
+    environment = { TERM = "linux"; SANT_ROOT = "/boot/firmware/sant-files"; };
+    serviceConfig = {
+      ExecStart = "/run/current-system/sw/bin/sant_os";
+      User = "player";
+      TTYPath = "/dev/tty1"; TTYReset = "yes"; TTYVHangup = "yes";
+      StandardInput = "tty-force"; StandardOutput = "tty"; StandardError = "journal";
+      Restart = "always"; RestartSec = 1;
+    };
+  };
+  systemd.defaultUnit = "graphical.target";
+  hardware.graphics.enable = false;         # pixman needs no Mesa drivers
+
+  fonts = {
+    enableDefaultPackages = false;
+    packages = [ fonts dejavuMono pkgs.noto-fonts-color-emoji ];
+    fontconfig.defaultFonts = {
+      monospace = [ "OpenDyslexicMono" "DejaVu Sans Mono" ];
+      emoji = [ "Noto Color Emoji" ];
+    };
+  };
+}

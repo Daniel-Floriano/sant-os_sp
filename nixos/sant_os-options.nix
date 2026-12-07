@@ -10,6 +10,15 @@
         or "bash" (the original prototype, sant-os.sh). All three install the same command, sant_os.
       '';
     };
+    display = lib.mkOption {
+      type = lib.types.enum [ "kiosk" "console" ];
+      default = "kiosk";
+      description = ''
+        How Sant OS reaches the screen. "kiosk": the foot terminal, full screen under the cage
+        kiosk compositor, with real fonts (OpenDyslexic Mono), colour emoji and sixel pictures.
+        "console": the bare Linux text console (the fallback; 512-glyph font, no colour emoji).
+      '';
+    };
     network.enable = lib.mkEnableOption ''
       networking (Wi-Fi and DHCP). Off: the image is offline, like firmware. The kernel keeps its
       network support, so turning this on later is a one-line change'';

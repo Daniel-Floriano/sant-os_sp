@@ -31,6 +31,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     install -Dm444 opendyslexic-mono-8x16.psf $out/share/consolefonts/opendyslexic-mono-8x16.psf
     install -Dm444 sant_os-splash.ppm $out/share/sant_os/splash.ppm
+    install -Dm444 ttf/OpenDyslexicMono-Regular.ttf $out/share/fonts/truetype/OpenDyslexicMono-Regular.ttf   # for the kiosk display
     install -Dm444 OFL.txt $out/share/doc/opendyslexic/OFL.txt
   '';
 }

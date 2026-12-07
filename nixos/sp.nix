@@ -28,7 +28,7 @@ let
   bootlog = pkgs.writeShellScript "sant_os-bootlog" ''
     d=/boot/firmware
     mountpoint -q "$d" || exit 0
-    for delay in 0 20 60; do
+    for delay in 0 20 60 120; do
       sleep "$delay"
       dmesg > "$d/dmesg.txt" 2>&1
       cat /proc/bus/input/devices > "$d/input-devices.txt" 2>&1
@@ -69,7 +69,7 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
@@ -157,7 +157,8 @@ in
   };
   users.users.root.initialPassword = "";    # no network on this image; set real passwords before adding one
   security.sudo.wheelNeedsPassword = false;
-  services.getty.autologinUser = "player";
+  # Console display only: log in on tty1 and start Sant OS from the login shell (see kiosk.nix for the other way).
+  services.getty.autologinUser = lib.mkIf (config.sant_os.display == "console") "player";
   # No login banner or hints on the screen before Sant OS starts.
   services.getty.greetingLine = "";
   services.getty.helpLine = lib.mkForce "";
@@ -169,7 +170,7 @@ in
   documentation.enable = false;
 
   # Sant OS on the main screen. Quitting it (q) drops to a shell.
-  programs.bash.loginShellInit = ''
+  programs.bash.loginShellInit = lib.mkIf (config.sant_os.display == "console") ''
     if [ "$(tty)" = /dev/tty1 ]; then
       export SANT_ROOT=/boot/firmware/sant-files
       sant_os

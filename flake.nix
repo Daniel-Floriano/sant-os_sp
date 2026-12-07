@@ -25,6 +25,8 @@
       };
       # The same image with the other builds of the Sant OS program (sant_os.impl, see nixos/sant_os-options.nix).
       withImpl = impl: (sp.extendModules { modules = [ { sant_os.impl = impl; } ]; }).config.system.build.sdImage;
+      # The fallback display: the bare Linux text console instead of the cage + foot kiosk.
+      withConsole = (sp.extendModules { modules = [ { sant_os.display = "console"; } ]; }).config.system.build.sdImage;
     in {
       nixosConfigurations.sp = sp;
 
@@ -36,6 +38,7 @@
         sdImage = sp.config.system.build.sdImage;          # the C build (the default)
         sdImage-c = withImpl "c";
         sdImage-bash = withImpl "bash";
+        sdImage-console = withConsole;
         sant_os-c = sp.pkgs.callPackage ./pkgs/sant_os-c.nix { };
       } // nixpkgs.lib.optionalAttrs (builtins.pathExists ./pkgs/sant_os-rust.nix) {
         sdImage-rust = withImpl "rust";
