@@ -6,9 +6,10 @@
  * keyboard through uinput. The mapping is the table below; change it there.
  *
  *   D-pad -> arrow keys      A -> Enter        B -> Backspace
- *   Start -> Enter           Select -> Backspace
- *   L -> Page Up             R -> Page Down
+ *   X -> x    Y -> y         L1 -> Page Up     R1 -> Page Down
+ *   L2 -> [   R2 -> ]        Start -> Home     Select -> Tab     Menu -> m
  *
+ * Every button sends its own key, so Sant OS can give each one a job.
  * (Linux names the right-hand face button BTN_EAST and the bottom one BTN_SOUTH.
  * On the Anbernic layout A is the right one and B the bottom one.)
  *
@@ -40,10 +41,15 @@ static const struct map MAP[] = {
     { BTN_DPAD_RIGHT, KEY_RIGHT,     "D-pad right -> Right" },
     { BTN_EAST,       KEY_ENTER,     "A (east)    -> Enter" },
     { BTN_SOUTH,      KEY_BACKSPACE, "B (south)   -> Backspace" },
-    { BTN_START,      KEY_ENTER,     "Start       -> Enter" },
-    { BTN_SELECT,     KEY_BACKSPACE, "Select      -> Backspace" },
-    { BTN_TL,         KEY_PAGEUP,    "L           -> Page Up" },
-    { BTN_TR,         KEY_PAGEDOWN,  "R           -> Page Down" },
+    { BTN_NORTH,      KEY_X,         "X (north)   -> x" },
+    { BTN_WEST,       KEY_Y,         "Y (west)    -> y" },
+    { BTN_TL,         KEY_PAGEUP,    "L1          -> Page Up" },
+    { BTN_TR,         KEY_PAGEDOWN,  "R1          -> Page Down" },
+    { BTN_TL2,        KEY_LEFTBRACE, "L2          -> [" },
+    { BTN_TR2,        KEY_RIGHTBRACE,"R2          -> ]" },
+    { BTN_START,      KEY_HOME,      "Start       -> Home" },
+    { BTN_SELECT,     KEY_TAB,       "Select      -> Tab" },
+    { BTN_MODE,       KEY_M,         "Menu        -> m" },
 };
 #define NMAP ((int)(sizeof MAP / sizeof MAP[0]))
 

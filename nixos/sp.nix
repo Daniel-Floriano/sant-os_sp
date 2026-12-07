@@ -12,7 +12,14 @@ let
     bootLogo = "${fonts}/share/sant_os/splash.ppm";
   };
   santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
-  santOs = pkgs.writeScriptBin "sant_os" (builtins.readFile ../sant-os.sh);
+  # Sant OS itself: the C build, the Rust build or the Bash prototype (see sant_os-options.nix).
+  rustPkg = ../pkgs/sant_os-rust.nix;
+  santOs = {
+    c = pkgs.callPackage ../pkgs/sant_os-c.nix { };
+    rust = if builtins.pathExists rustPkg then pkgs.callPackage rustPkg { }
+           else throw "sant_os.impl = \"rust\": pkgs/sant_os-rust.nix is not on this branch yet";
+    bash = pkgs.writeScriptBin "sant_os" (builtins.readFile ../sant-os.sh);
+  }.${config.sant_os.impl};
 
   toplevel = config.system.build.toplevel;
 
@@ -62,11 +69,21 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
   networking.hostName = "sant_os";
+
+  # ---- network: off unless sant_os.network.enable = true -----------------------------------
+  # Offline like firmware: no DHCP client, no Wi-Fi, and the Wi-Fi drivers are kept from loading.
+  # The kernel still has its network support, so this one option turns it all back on.
+  networking.useDHCP = config.sant_os.network.enable;
+  networking.dhcpcd.enable = config.sant_os.network.enable;
+  networking.wireless.enable = config.sant_os.network.enable;
+  networking.firewall.enable = config.sant_os.network.enable;
+  boot.blacklistedKernelModules = lib.mkIf (!config.sant_os.network.enable)
+    [ "rtw88_8821cs" "rtw88_8821c" "rtw88_sdio" "rtw88_core" "bluetooth" "btusb" "hci_uart" ];
 
   # ---- kernel and boot -------------------------------------------------------------------
   boot.kernelPackages = pkgs.linuxPackagesFor kernel;
@@ -208,7 +225,8 @@ in
       cp ${bootCmd} ./firmware/boot.cmd
       ${mkimage} -A arm64 -O linux -T script -C none -d ${bootCmd} ./firmware/boot.scr
       cat > ./firmware/sant-files/README.txt <<'TXT'
-      Put your files in this folder (.vcf .ics .csv .md .txt .mkv .flac .ffv1).
+      Put your files in this folder: books (.epub), notes (.md .txt), pictures (.png .jpg .gif .bmp),
+      contacts (.vcf), and later .ics .csv .mkv .flac.
       Sant OS reads them from here.
       TXT
     '';

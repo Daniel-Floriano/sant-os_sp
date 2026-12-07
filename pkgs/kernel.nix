@@ -123,6 +123,14 @@ let
       FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER = lib.mkForce no;  # show the console immediately (nixpkgs defaults it to y)
       FONT_8x16 = lib.mkForce yes;                             # 640x480 screen -> an 80x30 text console
 
+      # Wi-Fi (Realtek 8821CS) as modules rather than built in, so the image can keep it from loading
+      # while it is offline (sant_os.network.enable = false) and turn it back on without a new kernel.
+      RTW88 = lib.mkForce module;
+      RTW88_CORE = lib.mkForce module;
+      RTW88_SDIO = lib.mkForce module;
+      RTW88_8821C = lib.mkForce module;
+      RTW88_8821CS = lib.mkForce module;
+
       # Panel init sequences, compiled in as firmware.
       EXTRA_FIRMWARE = freeform (lib.concatStringsSep " " panelNames);
       EXTRA_FIRMWARE_DIR = freeform "${panelFirmware}";

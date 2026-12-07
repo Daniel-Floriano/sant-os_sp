@@ -23,6 +23,8 @@
         specialArgs = { inherit rocknix uboot-src linux-src; };
         modules = [ ./nixos/sp.nix ];
       };
+      # The same image with the other builds of the Sant OS program (sant_os.impl, see nixos/sant_os-options.nix).
+      withImpl = impl: (sp.extendModules { modules = [ { sant_os.impl = impl; } ]; }).config.system.build.sdImage;
     in {
       nixosConfigurations.sp = sp;
 
@@ -31,7 +33,13 @@
 
       packages.${system} = {
         default = sp.config.system.build.sdImage;
-        sdImage = sp.config.system.build.sdImage;
+        sdImage = sp.config.system.build.sdImage;          # the C build (the default)
+        sdImage-c = withImpl "c";
+        sdImage-bash = withImpl "bash";
+        sant_os-c = sp.pkgs.callPackage ./pkgs/sant_os-c.nix { };
+      } // nixpkgs.lib.optionalAttrs (builtins.pathExists ./pkgs/sant_os-rust.nix) {
+        sdImage-rust = withImpl "rust";
+        sant_os-rust = sp.pkgs.callPackage ./pkgs/sant_os-rust.nix { };
         uboot = sp.pkgs.callPackage ./pkgs/uboot.nix { inherit rocknix uboot-src; };
         kernel = sp.config.boot.kernelPackages.kernel;
       };

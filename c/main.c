@@ -1,0 +1,235 @@
+/* Sant OS: a text-first interface for the handheld.
+ *
+ *   sant_os [folder]             the folder holds your files (.vcf .ics .csv .md .txt .epub
+ *                                .png .jpg .gif .bmp .mkv .flac .ffv1). Without one it uses
+ *                                $SANT_ROOT, then "sample" or "sample-files" next to the program,
+ *                                then ~/sant-files.
+ *   sant_os --contacts [folder]  print the parsed contacts and exit
+ *   sant_os --selftest           check the date math and exit
+ *   sant_os --version
+ *
+ * Day view    ←→ People / Places / Things   ↑↓ browse   Enter open   Delete up (month view)
+ * Month view  arrows move by day and week   Enter open the day   Delete up
+ * Things      books and notes open in the reader (f focus mode, c contents); pictures fill the screen
+ * q quits.  Fully offline: no network connections of any kind. */
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#include "sant_os.h"
+
+fileset FS;
+contacts PEOPLE_LIST;
+thing *THINGS; int NTHINGS;
+int VIEW = V_DAY, ITEM = 0, LSEL[3];
+i64 SELDAY, TODAY;
+char MSG[512];
+int SHOW_HELP = 1;
+
+static volatile sig_atomic_t winch, quit;
+static void on_winch(int s) { (void)s; winch = 1; }
+static void on_quit(int s) { (void)s; quit = 1; }
+
+/* ---------- things: books, then pictures, then notes, each sorted by name ---------- */
+static void add_thing(int kind, const char *file)
+{
+    THINGS = xrealloc(THINGS, sizeof *THINGS * (size_t)(NTHINGS + 1));
+    thing *t = &THINGS[NTHINGS++];
+    memset(t, 0, sizeof *t);
+    t->kind = kind; t->file = xstrdup(file); t->title = xstrdup(base_name(file));
+}
+
+static int by_base(const void *a, const void *b)
+{
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    int c = strcasecmp(base_name(x), base_name(y));
+    return c ? c : strcmp(x, y);
+}
+
+void build_things(void)
+{
+    for (int i = 0; i < FS.f[F_EPUB].n; i++) add_thing(T_BOOK, FS.f[F_EPUB].v[i]);
+    for (int i = 0; i < FS.f[F_IMG].n; i++) add_thing(T_PICTURE, FS.f[F_IMG].v[i]);
+    strlist notes = { 0 };
+    for (int i = 0; i < FS.f[F_MD].n; i++) sl_push(&notes, xstrdup(FS.f[F_MD].v[i]));
+    for (int i = 0; i < FS.f[F_TXT].n; i++) sl_push(&notes, xstrdup(FS.f[F_TXT].v[i]));
+    if (notes.n > 1) qsort(notes.v, (size_t)notes.n, sizeof(char *), by_base);
+    for (int i = 0; i < notes.n; i++) add_thing(T_NOTE, notes.v[i]);
+    sl_free(&notes);
+}
+
+void thing_meta(thing *t)
+{
+    if (t->meta) return;
+    t->meta = 1;
+    if (t->kind == T_BOOK) {
+        book *b = book_open(t->file, 1);
+        if (b->err) t->err = xstrdup(b->err);
+        else {
+            free(t->title); t->title = xstrdup(b->title);
+            if (b->author) t->author = xstrdup(b->author);
+            t->nch = b->nch;
+        }
+        book_free(b);
+    } else if (t->kind == T_PICTURE) {
+        if (!image_info(t->file, &t->w, &t->h)) t->err = xstrdup("This picture could not be read.");
+    }
+}
+
+/* ---------- pictures ---------- */
+static int PIC;
+
+void picture_open(int i)
+{
+    int r = image_show(THINGS[i].file);
+    if (r == 0) { PIC = i; VIEW = V_IMAGE; return; }
+    image_hide();
+    if (r == -1) snprintf(MSG, sizeof MSG, "Pictures show on the handheld's own screen (no framebuffer here).");
+    else snprintf(MSG, sizeof MSG, "This picture could not be read.");
+    VIEW = V_DAY;
+}
+
+void picture_key(int k)
+{
+    int step = k == K_RIGHT || k == K_DOWN || k == K_PGDN ? 1 : k == K_LEFT || k == K_UP || k == K_PGUP ? -1 : 0;
+    if (step) {
+        for (int i = PIC + step; i >= 0 && i < NTHINGS; i += step)
+            if (THINGS[i].kind == T_PICTURE) {
+                if (image_show(THINGS[i].file) == 0) { PIC = i; LSEL[2] = i; }
+                break;
+            }
+        return;
+    }
+    if (k == K_BACK || k == K_ENTER) { image_hide(); VIEW = V_DAY; }
+}
+
+/* ---------- the modes that print and exit ---------- */
+static int selftest(void)
+{
+    update_today();
+    i64 y; int m, d;
+    civil_from_days(TODAY, &y, &m, &d);
+    time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+    char ds[32], wd[8];
+    strftime(ds, sizeof ds, "%Y-%m-%d", &tm); strftime(wd, sizeof wd, "%u", &tm);
+    printf("date says:        %s\n", ds);
+    printf("script computes:  %04lld-%02d-%02d\n", (long long)y, m, d);
+    printf("weekday (Mon=1):  date says %s, script computes %d\n", wd, weekday_mon0(TODAY) + 1);
+    /* the date math, against the C library, for every day 1900-2100 */
+    long bad = 0;
+    for (i64 z = days_from_civil(1900, 1, 1); z <= days_from_civil(2100, 12, 31); z++) {
+        civil_from_days(z, &y, &m, &d);
+        struct tm g = { 0 }; time_t s = (time_t)(z * 86400); gmtime_r(&s, &g);
+        if (g.tm_year + 1900 != y || g.tm_mon + 1 != m || g.tm_mday != d || (g.tm_wday + 6) % 7 != weekday_mon0(z) ||
+            days_from_civil(y, m, d) != z) bad++;
+    }
+    printf("date math 1900-2100: %s\n", bad ? "MISMATCH" : "ok");
+    return bad ? 1 : 0;
+}
+
+static void print_contacts(void)
+{
+    printf("folder: %s%s%s%s\n", FS.root ? FS.root : "none", FS.err ? " (" : "", FS.err ? FS.err : "", FS.err ? ")" : "");
+    printf("files:  vcf %d, ics %d, csv %d, md %d, txt %d, mkv %d, flac %d, ffv1 %d\n",
+           FS.f[F_VCF].n, FS.f[F_ICS].n, FS.f[F_CSV].n, FS.f[F_MD].n, FS.f[F_TXT].n, FS.f[F_MKV].n, FS.f[F_FLAC].n, FS.f[F_FFV1].n);
+    printf("contacts: %d\n", PEOPLE_LIST.n);
+    for (int i = 0; i < PEOPLE_LIST.n; i++) {
+        contact *c = &PEOPLE_LIST.v[i];
+        printf("== %s | %s | %s\n", c->name, c->sub, c->src);
+        for (int j = 0; j < c->nf; j++) {
+            printf("   %s | %s | ", c->f[j].kind, c->f[j].label);
+            for (const char *p = c->f[j].value; *p; p++) { if (*p == '\036') fputs(" / ", stdout); else putchar(*p); }
+            putchar('\n');
+        }
+    }
+}
+
+/* ---------- the screen ---------- */
+static void draw(void)
+{
+    if (VIEW == V_IMAGE) return;                           /* the picture owns the screen */
+    scr_clear();
+    if (VIEW == V_DAY) draw_day();
+    else if (VIEW == V_MONTH) draw_month();
+    else reader_draw();
+    scr_flush();
+}
+
+static void handle_key(int k)
+{
+    if (k == K_QUIT && VIEW != V_IMAGE) { quit = 1; return; }
+    MSG[0] = 0;
+    if (k == K_SELECT) { SHOW_HELP = !SHOW_HELP; return; }
+    if (k == K_START) {                                    /* home: today's day view, from anywhere */
+        if (VIEW == V_IMAGE) image_hide();
+        reader_close();
+        VIEW = V_DAY; update_today(); SELDAY = TODAY;
+        return;
+    }
+    switch (VIEW) {
+    case V_DAY: day_key(k); break;
+    case V_MONTH: month_key(k); break;
+    case V_IMAGE: picture_key(k == K_QUIT ? K_BACK : k); break;
+    default: reader_key(k);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *mode = "ui", *root_arg = NULL;
+    if (argc > 1) {
+        if (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v")) {
+            printf("Sant OS %s (C: sliding row, block-letter title, month view, XMB-style lists, reader, focus mode, pictures)\n", SANT_VERSION);
+            return 0;
+        }
+        if (!strcmp(argv[1], "--selftest")) mode = "selftest";
+        else if (!strcmp(argv[1], "--contacts")) { mode = "contacts"; root_arg = argc > 2 ? argv[2] : NULL; }
+        else root_arg = argv[1];
+    }
+    if (!strcmp(mode, "selftest")) return selftest();
+
+    resolve_root(&FS, root_arg, argv[0]);
+    scan_files(&FS);
+    load_contacts(&FS.f[F_VCF], &PEOPLE_LIST);
+    if (!strcmp(mode, "contacts")) { print_contacts(); return 0; }
+    build_things();
+
+    if (!isatty(STDIN_FILENO)) { fprintf(stderr, "sant_os: needs a terminal\n"); return 1; }
+    struct sigaction sa = { 0 };
+    sa.sa_handler = on_winch; sigaction(SIGWINCH, &sa, NULL);
+    sa.sa_handler = on_quit; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+    term_init();
+    update_today();
+    SELDAY = TODAY;
+    draw();
+
+    while (!quit) {
+        long timeout = 1000;                               /* keep the clock current */
+        long due = reader_due_ms();
+        if (due >= 0 && due < timeout) timeout = due;
+        if (input_pending_esc() && timeout > 50) timeout = 50;
+        struct pollfd pf = { STDIN_FILENO, POLLIN, 0 };
+        int r = poll(&pf, 1, (int)timeout);
+        if (r < 0 && errno != EINTR) break;
+        if (winch) { winch = 0; term_size(); }
+        if (r > 0 && (pf.revents & (POLLHUP | POLLERR))) break;
+        if (r > 0 && (pf.revents & POLLIN)) {
+            unsigned char buf[256];
+            ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+            if (n == 0) break;
+            if (n > 0) input_feed(buf, (int)n);
+        } else if (input_pending_esc()) input_flush_esc();
+        for (int k; (k = input_next()) != K_NONE && !quit; ) handle_key(k);
+        reader_tick();
+        draw();
+    }
+    if (VIEW == V_IMAGE) image_hide();
+    reader_close();
+    term_restore();
+    return 0;
+}
