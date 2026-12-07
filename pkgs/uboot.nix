@@ -23,6 +23,10 @@ in
   # the H616 Orange Pi Zero 2).
   env.BL31 = "${armTrustedFirmwareAllwinnerH616}/bl31.bin";
   filesToInstall = [ "u-boot-sunxi-with-spl.bin" ];
+  # Lets boot.scr write a checkpoint file to the FAT partition (see nixos/sp.nix).
+  extraConfig = ''
+    CONFIG_FAT_WRITE=y
+  '';
   extraMeta.platforms = [ "aarch64-linux" ];
 }).overrideAttrs (old: {
   # ROCKNIX's defconfig is not in upstream U-Boot, so drop it into the tree before configuring.

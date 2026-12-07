@@ -18,6 +18,7 @@
 let
   h700 = "${rocknix}/projects/ROCKNIX/devices/H700";
   patchDir = "${h700}/patches/linux";
+  rocknixConfig = need "${h700}/linux/linux.aarch64.conf";
   dtsDir = "${h700}/linux/dts/allwinner";
 
   need = p:
@@ -66,27 +67,12 @@ let
         done
       fi
 
-      # Start from a defconfig that already has the display, backlight and input stack built in.
-      # nixpkgs answers "make config" in menu order, and the DRM panel question comes before the
-      # backlight one, so BACKLIGHT_CLASS_DEVICE is still =m (selected by other drivers) when it asks
-      # for DRM_PANEL_MIPI=y, and the generator loops. These values match ROCKNIX's H700 config.
-      cat >> arch/arm64/configs/defconfig <<'CFG'
-      CONFIG_BACKLIGHT_CLASS_DEVICE=y
-      CONFIG_SPI=y
-      CONFIG_DRM_MIPI_DBI=y
-      CONFIG_DRM_PANEL_MIPI=y
-      CONFIG_DRM_SUN4I=y
-      CONFIG_PWM=y
-      CONFIG_PWM_SUN8I=y
-      CONFIG_IIO=y
-      CONFIG_AXP20X_ADC=y
-      CONFIG_SUN20I_GPADC=y
-      CONFIG_KEYBOARD_GPIO=y
-      CONFIG_INPUT_JOYSTICK=y
-      CONFIG_JOYSTICK_ADC=y
-      CONFIG_INPUT_UINPUT=y
-      CFG
-      sed -i 's/^ *CONFIG_/CONFIG_/' arch/arm64/configs/defconfig
+      # Start from ROCKNIX's own H700 kernel config, which boots these devices: it builds in the
+      # power chip (AXP717), the SD card, I2C/RSB, pin and clock controllers, display and input.
+      # The first image started from the generic arm64 defconfig and never reached userland.
+      # nixpkgs then applies its common config and structuredExtraConfig on top.
+      cp ${rocknixConfig} arch/arm64/configs/rocknix_h700_defconfig
+      chmod u+w arch/arm64/configs/rocknix_h700_defconfig
 
       # Some device trees reference the out-of-tree joypad driver we skip; drop those nodes.
       if ! grep -rq 'joypad:' $dts; then
@@ -100,6 +86,7 @@ let
   };
   kernel = buildLinux {
     inherit kernelPatches features randstructSeed;
+    defconfig = "rocknix_h700_defconfig";
     version = "7.3.5";
     modDirVersion = "7.3.5";
     src = patchedSrc;

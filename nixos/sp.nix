@@ -45,6 +45,8 @@ let
   # load the device tree, the kernel Image and the initrd from the first (FAT) partition, then booti.
   bootCmd = pkgs.writeText "sant_os-boot.cmd" ''
     # Sant OS boot script for the Anbernic RG35XX SP (H700)
+    # Checkpoint: copy this script to checkpoint-1-uboot.txt, so the card shows U-Boot got this far.
+    if fatload mmc 0:1 0x4f000000 boot.cmd; then fatwrite mmc 0:1 0x4f000000 checkpoint-1-uboot.txt ''${filesize}; fi
     setenv fdtfile ${dtbV1}
     if test -e mmc 0:1 panel-v2; then setenv fdtfile ${dtbV2}; fi
     setenv bootargs "init=${toplevel}/init ${lib.concatStringsSep " " config.boot.kernelParams}"
@@ -76,6 +78,33 @@ in
   # this kernel does not build, and the initrd build stops at the first missing one.
   boot.initrd.availableKernelModules = lib.mkForce [ ];
   boot.initrd.kernelModules = lib.mkForce [ ];
+
+  # Checkpoint 2: as soon as the SD card's FAT partition appears inside the initrd (so the kernel
+  # started and the SD card driver works), write the kernel log to it, a few times, while the rest
+  # of the boot goes on. If checkpoint-1 exists but this does not, the kernel or SD card is the problem.
+  boot.initrd.supportedFilesystems.vfat = true;
+  boot.initrd.systemd.extraBin.dmesg = "${pkgs.util-linux}/bin/dmesg";
+  boot.initrd.systemd.services.sant_os-checkpoint = {
+    description = "Sant OS: write the early kernel log to the SD card";
+    wantedBy = [ "initrd.target" ];
+    requires = [ "dev-disk-by\\x2dlabel-SANT_OS.device" ];
+    after = [ "dev-disk-by\\x2dlabel-SANT_OS.device" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig.Type = "simple";
+    script = ''
+      d=/run/sant_os-fat
+      mkdir -p $d
+      for delay in 0 15 30 60 120; do
+        sleep $delay
+        if mount -t vfat /dev/disk/by-label/SANT_OS $d; then
+          dmesg > $d/checkpoint-2-initrd-dmesg.txt 2>&1
+          journalctl -b --no-pager > $d/checkpoint-2-initrd-journal.txt 2>&1
+          sync
+          umount $d
+        fi
+      done
+    '';
+  };
 
   # Used by the extlinux fallback; the boot.scr path picks the device tree itself.
   hardware.deviceTree = { enable = true; name = "allwinner/${dtbV1}"; };
