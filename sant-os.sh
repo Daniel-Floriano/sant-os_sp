@@ -28,7 +28,7 @@
 #   SANT_WEATHER_FILE  path to the weather file
 #                      (default: ~/.local/share/sant-os/weather)
 
-SANT_VERSION="0.9"
+SANT_VERSION="0.9.1"
 MODE=ui
 ROOT_ARG=""
 case ${1:-} in
@@ -667,7 +667,11 @@ if [[ $MODE == contacts ]]; then
 fi
 
 # ---------- terminal setup / teardown ----------
-cleanup() { printf '\e[0m\e[?25h\e[?1049l'; }
+# Keys pressed while the screen is being drawn must not be echoed: on the handheld's console a
+# held arrow key used to print "^[[D" over the frame, which looked like a broken border.
+SAVED_STTY=$(stty -g 2>/dev/null)
+stty -echo -icanon 2>/dev/null
+cleanup() { printf '\e[0m\e[?25h\e[?1049l'; [[ -n $SAVED_STTY ]] && stty "$SAVED_STTY" 2>/dev/null; }
 trap cleanup EXIT
 trap 'REDRAW=1' WINCH
 trap 'exit 0' INT TERM

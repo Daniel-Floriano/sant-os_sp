@@ -69,8 +69,14 @@ in
     "console=tty0"                      # the built-in screen
     "console=ttyS0,115200"              # the UART header, for debugging
     "earlycon=uart8250,mmio32,0x05000000"
+    # Quiet boot: keep the screen clear for Sant OS. The full logs still go to the serial port and to
+    # dmesg.txt / journal.txt on the SD card.
+    "quiet"
+    "udev.log_level=3"
+    "systemd.show_status=false"
+    "rd.systemd.show_status=false"
   ];
-  boot.consoleLogLevel = 7;             # chatty while we are bringing the board up
+  boot.consoleLogLevel = 3;             # errors only on the screen
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;   # fallback boot path (see README)
   boot.initrd.includeDefaultModules = false;                # everything needed is built into the kernel
@@ -122,6 +128,11 @@ in
   users.users.root.initialPassword = "";    # no network on this image; set real passwords before adding one
   security.sudo.wheelNeedsPassword = false;
   services.getty.autologinUser = "player";
+  # No login banner or hints on the screen before Sant OS starts.
+  services.getty.greetingLine = "";
+  services.getty.helpLine = lib.mkForce "";
+  services.getty.extraArgs = [ "--noissue" "--nohostname" "--nohints" ];
+  users.motd = "";
 
   environment.systemPackages = [ santOs santPad pkgs.nano ];
   environment.defaultPackages = lib.mkForce [ ];
