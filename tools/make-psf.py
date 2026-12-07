@@ -88,7 +88,27 @@ def render_drawn(ch):
             g[y][x] = 1
             if W >= 10: g[y][x - 1] = 1; g[y - 1][x] = 1; g[y - 1][x - 1] = 1
         return g
-    # triangles and arrows: draw with PIL polygons at 4x
+    # the four arrows (the font has none): a stem and a two-pixel-wide head, pixel by pixel
+    if ch in "←→↑↓":
+        g = [[0] * W for _ in range(H)]
+        b, c = int(round(baseline)), int(round(cap_h))
+        cy = b - c // 2; cx = W // 2 - (1 if W % 2 == 0 else 0)
+        n = max(2, min(W, c) // 2 - 1)              # head length
+        if ch in "←→":
+            for x in range(1, W - 1): g[cy][x] = 1
+            tip = 1 if ch == "←" else W - 2; step = 1 if ch == "←" else -1
+            for k in range(n + 1):
+                for yy in (cy - k, cy + k):
+                    if 0 <= yy < H: g[yy][tip + step * k] = 1
+        else:
+            t0, t1 = b - c, b - 1
+            for y in range(t0, t1 + 1): g[y][cx] = 1
+            tip = t0 if ch == "↑" else t1; step = 1 if ch == "↑" else -1
+            for k in range(n + 1):
+                for xx in (cx - k, cx + k):
+                    if 0 <= xx < W: g[tip + step * k][xx] = 1
+        return g
+    # triangles: draw with PIL polygons at 4x
     big = Image.new("L", (W * S, H * S), 0); d = ImageDraw.Draw(big)
     m = W * S * 0.12; top = (baseline - cap_h) * S; bot = baseline * S
     if ch == "▲": d.polygon([(m, bot), (W * S - m, bot), (W * S / 2, top)], fill=255)
@@ -113,7 +133,7 @@ for ch in text_chars:
     if ch in drawn: continue
     add(ch, render_text(ch))
 for ch in drawn:
-    add(ch, render_drawn(ch) if ch not in arrows[4:] else render_text(ch))
+    add(ch, render_drawn(ch))
 assert len(glyphs) <= 512, len(glyphs)
 while len(glyphs) < 512:
     glyphs.append(blank()); table.append(None)
