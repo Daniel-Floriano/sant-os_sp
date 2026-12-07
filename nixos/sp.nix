@@ -116,7 +116,12 @@ in
   hardware.deviceTree = { enable = true; name = "allwinner/${dtbV1}"; };
 
   # ---- the screen: an 80x30 text console -------------------------------------------------
-  console = { earlySetup = false; keyMap = "us"; };
+  # OpenDyslexic Mono (Daniel's choice), 8x16 so the screen stays 80x30.
+  console = {
+    earlySetup = false;
+    keyMap = "us";
+    font = "${pkgs.callPackage ../pkgs/opendyslexic-mono-psf.nix { }}/share/consolefonts/opendyslexic-mono-8x16.psf";
+  };
   i18n.defaultLocale = "C.UTF-8";
 
   # ---- users and auto-start --------------------------------------------------------------
