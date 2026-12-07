@@ -73,6 +73,13 @@ let
       # nixpkgs then applies its common config and structuredExtraConfig on top.
       cp ${rocknixConfig} arch/arm64/configs/rocknix_h700_defconfig
       chmod u+w arch/arm64/configs/rocknix_h700_defconfig
+      # ROCKNIX fills these placeholders in at build time; NixOS ships its own initrd.
+      sed -i -e 's|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE=""|' \
+             -e 's|^CONFIG_DEFAULT_HOSTNAME=.*|CONFIG_DEFAULT_HOSTNAME="sant_os"|' \
+             arch/arm64/configs/rocknix_h700_defconfig
+      if grep -n '@[A-Z_]*@' arch/arm64/configs/rocknix_h700_defconfig; then
+        echo "sant-os: unfilled ROCKNIX placeholder in the kernel config (above)"; exit 1
+      fi
 
       # Some device trees reference the out-of-tree joypad driver we skip; drop those nodes.
       if ! grep -rq 'joypad:' $dts; then
