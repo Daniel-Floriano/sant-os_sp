@@ -176,12 +176,12 @@ pub fn dimensions(path: &Path) -> Option<(usize, usize)> {
     }
 }
 
-/// Scale to fit inside sw x sh, keeping the shape. Shrinks with an area average; never enlarges
-/// beyond 2x, and only small pictures are enlarged (by whole pixels, so they stay sharp).
+/// Scale to fit inside sw x sh, keeping the shape. Shrinks with an area average; small pictures
+/// are enlarged by whole pixels (so they stay sharp), at most 4x.
 pub fn fit(img: &Rgb, sw: usize, sh: usize) -> Rgb {
     let (w, h) = (img.w.max(1), img.h.max(1));
     let (nw, nh) = if w <= sw && h <= sh {
-        let k = (sw / w).min(sh / h).clamp(1, 2);
+        let k = (sw / w).min(sh / h).clamp(1, 4);
         (w * k, h * k)
     } else if w * sh > h * sw {
         (sw, (h * sw / w).max(1))
@@ -204,6 +204,61 @@ pub fn fit(img: &Rgb, sw: usize, sh: usize) -> Rgb {
         }
     }
     Rgb { w: nw, h: nh, px }
+}
+
+/// Sixel for terminals that draw pictures (foot): 252 colours (6 red x 7 green x 6 blue levels)
+/// with a 4x4 ordered dither, run-length encoded. The same encoding as the C version.
+pub fn sixel(img: &Rgb, out: &mut Vec<u8>) {
+    use std::io::Write;
+    const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let (w, h) = (img.w, img.h);
+    let _ = write!(out, "\x1bP0;1;0q\"1;1;{};{}", w, h);
+    for i in 0..252 {
+        let (r, g, b) = (i / 42, i / 6 % 7, i % 6);
+        let _ = write!(out, "#{};2;{};{};{}", i, r * 100 / 5, g * 100 / 6, b * 100 / 5);
+    }
+    let q = |v: u8, levels: i32, t: i32| -> usize {
+        let step = 255.0 / (levels - 1) as f32;
+        let x = v as f32 + (t as f32 / 16.0 - 0.5) * step;
+        (x / step).round().clamp(0.0, (levels - 1) as f32) as usize
+    };
+    let idx: Vec<u8> = (0..w * h).map(|i| {
+        let t = BAYER[(i / w % 4) * 4 + i % w % 4] as i32;
+        let p = &img.px[i * 3..i * 3 + 3];
+        ((q(p[0], 6, t) * 7 + q(p[1], 7, t)) * 6 + q(p[2], 6, t)) as u8
+    }).collect();
+    for band in (0..h).step_by(6) {
+        let rows = (h - band).min(6);
+        let mut used = [false; 252];
+        for y in band..band + rows { for x in 0..w { used[idx[y * w + x] as usize] = true; } }
+        let mut first = true;
+        for c in (0..252).filter(|&c| used[c]) {
+            if !first { out.push(b'$'); }
+            first = false;
+            let _ = write!(out, "#{}", c);
+            let mut run = (0u8, 0usize);
+            let emit = |out: &mut Vec<u8>, run: (u8, usize)| {
+                if run.1 > 3 { let _ = write!(out, "!{}", run.1); out.push(run.0); } else { for _ in 0..run.1 { out.push(run.0); } }
+            };
+            for x in 0..w {
+                let mut bits = 0u8;
+                for k in 0..rows { if idx[(band + k) * w + x] as usize == c { bits |= 1 << k; } }
+                let ch = 63 + bits;
+                if ch == run.0 { run.1 += 1; } else { emit(out, run); run = (ch, 1); }
+            }
+            emit(out, run);
+        }
+        out.push(b'-');
+    }
+    out.extend_from_slice(b"\x1b\\");
+}
+
+/// True when pictures go to the terminal as sixel (SANT_GRAPHICS=sixel, or a foot terminal).
+pub fn use_sixel() -> bool {
+    match std::env::var("SANT_GRAPHICS") {
+        Ok(v) => v == "sixel",
+        Err(_) => std::env::var("TERM").map_or(false, |t| t.starts_with("foot")),
+    }
 }
 
 // ---- the framebuffer --------------------------------------------------------------------------

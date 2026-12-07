@@ -56,6 +56,18 @@ impl Term {
         }
     }
 
+    /// The size of one cell in pixels (8x16 when the terminal doesn't say).
+    pub fn cell_px() -> (usize, usize) {
+        unsafe {
+            let mut ws: libc::winsize = core::mem::zeroed();
+            if libc::ioctl(0, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_xpixel > 0 && ws.ws_col > 0 && ws.ws_row > 0 {
+                ((ws.ws_xpixel / ws.ws_col) as usize, (ws.ws_ypixel / ws.ws_row) as usize)
+            } else {
+                (8, 16)
+            }
+        }
+    }
+
     /// Rows and columns; 24x80 when the size is unknown.
     pub fn size() -> (usize, usize) {
         unsafe {

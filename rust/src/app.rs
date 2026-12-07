@@ -947,15 +947,30 @@ impl App {
     }
 
     fn show_picture(&mut self, i: usize) -> bool {
-        if self.fb.is_none() { self.fb = image::Fb::open(); }
-        let name = files::base_name(&self.things[i].path);
-        if self.fb.is_none() { self.msg = "No framebuffer here, so pictures can't be shown".into(); return false; }
-        let Some(img) = image::decode(&self.things[i].path) else { self.msg = format!("Can't read the picture {}", name); return false; };
-        let fb = self.fb.as_mut().unwrap();
-        let fitted = image::fit(&img, fb.w, fb.h);
-        drop(img);
-        if self.view != View::Picture { self.t.flush(); image::Fb::graphics(true); }
-        fb.show(&fitted);
+        let path = self.things[i].path.clone();
+        let name = files::base_name(&path);
+        let sixel = image::use_sixel();
+        if !sixel && self.fb.is_none() { self.fb = image::Fb::open(); }
+        if !sixel && self.fb.is_none() { self.msg = "No framebuffer here, so pictures can't be shown".into(); return false; }
+        let Some(img) = image::decode(&path) else { self.msg = format!("Can't read the picture {}", name); return false; };
+        if sixel {
+            // Fit to the cell grid above the bottom row, centred on whole cells.
+            let (cw, chh) = Term::cell_px();
+            let (rows, cols) = Term::size();
+            let fitted = image::fit(&img, cols * cw, (rows - 1) * chh);
+            drop(img);
+            let (wc, hc) = ((fitted.w + cw - 1) / cw, (fitted.h + chh - 1) / chh);
+            self.t.s("\x1b[0m\x1b[2J").at(((rows - 1 - hc.min(rows - 1)) / 2) as i64, ((cols - wc.min(cols)) / 2) as i64);
+            image::sixel(&fitted, &mut self.t.out);
+            self.t.at(rows as i64 - 1, 3).dim(&format!("{}   [←→] Next   [B] Back", name));
+            self.t.flush();
+        } else {
+            let fb = self.fb.as_mut().unwrap();
+            let fitted = image::fit(&img, fb.w, fb.h);
+            drop(img);
+            if self.view != View::Picture { self.t.flush(); image::Fb::graphics(true); }
+            fb.show(&fitted);
+        }
         self.picture = i;
         self.view = View::Picture;
         true
@@ -968,7 +983,7 @@ impl App {
             Key::Right | Key::Down | Key::PgDn if pos + 1 < list.len() => { self.show_picture(list[pos + 1]); }
             Key::Left | Key::Up | Key::PgUp if pos > 0 => { self.show_picture(list[pos - 1]); }
             Key::Back | Key::Enter | Key::Char('q') => {
-                image::Fb::graphics(false);
+                if !image::use_sixel() { image::Fb::graphics(false); }
                 self.view = View::Day;
                 self.lsel[THINGS] = self.picture;
                 self.full = true;
@@ -1036,7 +1051,7 @@ impl App {
                     let before = self.view;
                     self.msg.clear();
                     if k == Some(Key::Char('q')) || k == Some(Key::Char('Q')) {
-                        if self.view == View::Picture { image::Fb::graphics(false); }
+                        if self.view == View::Picture && !image::use_sixel() { image::Fb::graphics(false); }
                         self.save_place();
                         break;
                     }
@@ -1044,7 +1059,7 @@ impl App {
                         self.help = !self.help; // Select
                     } else if k == Some(Key::Home) {
                         // Start: home to today's day view, closing any book or picture.
-                        if self.view == View::Picture { image::Fb::graphics(false); }
+                        if self.view == View::Picture && !image::use_sixel() { image::Fb::graphics(false); }
                         self.save_place();
                         self.reader = None;
                         self.update_today();
