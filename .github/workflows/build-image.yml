@@ -37,6 +37,8 @@ jobs:
           nix eval --raw .#packages.aarch64-linux.uboot.drvPath;   echo
           nix eval --raw .#packages.aarch64-linux.kernel.drvPath;  echo
           nix eval --raw .#packages.aarch64-linux.sdImage.drvPath; echo
+          nix eval --raw .#packages.aarch64-linux.sdImage-c.drvPath; echo
+          nix eval --raw .#packages.aarch64-linux.sdImage-rust.drvPath; echo
 
       - name: Report which ROCKNIX patches and panel files the kernel will use
         shell: bash
@@ -56,9 +58,13 @@ jobs:
           path: flake.lock
 
   build:
-    name: "2. Build the SD-card image (1-3 hours)"
+    name: "2. Build the SD-card image, ${{ matrix.impl }} version (1-3 hours)"
     needs: check
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        impl: [ c, rust ]        # one image per build of the Sant OS program (sant_os.impl)
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +90,7 @@ jobs:
 
       - name: Build the system and the SD-card image
         shell: bash
-        run: nix build .#packages.aarch64-linux.sdImage --out-link result-image --print-build-logs
+        run: nix build .#packages.aarch64-linux.sdImage-${{ matrix.impl }} --out-link result-image --print-build-logs
 
       - name: Check the image before anyone flashes it
         shell: bash
@@ -101,13 +107,14 @@ jobs:
           set -euo pipefail
           mkdir dist
           img=$(ls result-image/sd-image/*.img)
-          xz -T0 -6 -c "$img" > dist/sant_os-rg35xx-sp.img.xz
-          (cd dist && sha256sum sant_os-rg35xx-sp.img.xz > sant_os-rg35xx-sp.img.xz.sha256)
+          name=sant_os-rg35xx-sp-${{ matrix.impl }}.img.xz
+          xz -T0 -6 -c "$img" > dist/$name
+          (cd dist && sha256sum $name > $name.sha256)
           cp verify-report.txt flake.lock dist/
           ls -lh dist
           {
             echo "### Image ready"
-            echo "Download the artifact **sant_os-rg35xx-sp-image** below, unzip it, and flash \`sant_os-rg35xx-sp.img.xz\` (see FLASH-AND-BOOT.md)."
+            echo "Download the artifact **sant_os-rg35xx-sp-${{ matrix.impl }}-image** below, unzip it, and flash \`sant_os-rg35xx-sp-${{ matrix.impl }}.img.xz\` (see FLASH-AND-BOOT.md)."
             echo '```'
             cat verify-report.txt
             echo '```'
@@ -115,7 +122,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sant_os-rg35xx-sp-image
+          name: sant_os-rg35xx-sp-${{ matrix.impl }}-image
           path: dist/*
           compression-level: 0
           retention-days: 30
