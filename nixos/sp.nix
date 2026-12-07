@@ -5,7 +5,12 @@
 let
   uboot = pkgs.callPackage ../pkgs/uboot.nix { inherit rocknix uboot-src; };
   # kernelPatches = [ ] stops callPackage filling it with nixpkgs' own kernelPatches set.
-  kernel = pkgs.callPackage ../pkgs/kernel.nix { inherit rocknix linux-src; kernelPatches = [ ]; };
+  fonts = pkgs.callPackage ../pkgs/opendyslexic-mono-psf.nix { };
+  kernel = pkgs.callPackage ../pkgs/kernel.nix {
+    inherit rocknix linux-src;
+    kernelPatches = [ ];
+    bootLogo = "${fonts}/share/sant_os/splash.ppm";
+  };
   santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
   santOs = pkgs.writeScriptBin "sant_os" (builtins.readFile ../sant-os.sh);
 
@@ -75,6 +80,9 @@ in
     "udev.log_level=3"
     "systemd.show_status=false"
     "rd.systemd.show_status=false"
+    # Splash: the "Sant OS" logo, drawn once in the middle of the screen until Sant OS starts.
+    "fbcon=logo-count:1"
+    "fbcon=logo-pos:center"
   ];
   boot.consoleLogLevel = 3;             # errors only on the screen
   boot.loader.grub.enable = false;
@@ -120,7 +128,7 @@ in
   console = {
     earlySetup = false;
     keyMap = "us";
-    font = "${pkgs.callPackage ../pkgs/opendyslexic-mono-psf.nix { }}/share/consolefonts/opendyslexic-mono-8x16.psf";
+    font = "${fonts}/share/consolefonts/opendyslexic-mono-8x16.psf";
   };
   i18n.defaultLocale = "C.UTF-8";
 

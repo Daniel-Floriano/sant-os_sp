@@ -12,6 +12,7 @@
 , kernelPatches ? [ ], features ? { }, randstructSeed ? ""
   # Patches that need ROCKNIX's out-of-tree joypad driver. The working H build skips them, and
   # mainline gpio-keys / adc-joystick keep the buttons working without it.
+, bootLogo ? null   # a 224-colour PPM shown while booting (the Sant OS splash)
 , skipPatches ? [ "joypad" "0140-" "0150-" ]
 }:
 
@@ -73,6 +74,10 @@ let
       # nixpkgs then applies its common config and structuredExtraConfig on top.
       cp ${rocknixConfig} arch/arm64/configs/rocknix_h700_defconfig
       chmod u+w arch/arm64/configs/rocknix_h700_defconfig
+      ${lib.optionalString (bootLogo != null) ''
+        # The Sant OS splash takes the place of the penguin (the default boot logo file).
+        cp ${bootLogo} drivers/video/logo/logo_linux_clut224.ppm
+      ''}
       # ROCKNIX fills these placeholders in at build time; NixOS ships its own initrd.
       sed -i -e 's|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE=""|' \
              -e 's|^CONFIG_DEFAULT_HOSTNAME=.*|CONFIG_DEFAULT_HOSTNAME="sant_os"|' \
@@ -137,6 +142,9 @@ let
       INPUT_JOYSTICK = lib.mkForce yes;
       JOYSTICK_ADC = lib.mkForce (option yes);
 
+      # The boot splash replaces the penguin logo.
+      LOGO = lib.mkForce yes;
+      LOGO_LINUX_CLUT224 = lib.mkForce yes;
       # Lets the running system write the kernel's final .config to the SD card (see README), which
       # shows which of the options above were really applied.
       IKCONFIG = lib.mkForce yes;

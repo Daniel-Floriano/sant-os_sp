@@ -1,4 +1,4 @@
-# OpenDyslexic Mono as a Linux console font (PSF2, 8x16: the SP's 640x480 screen stays 80x30).
+# OpenDyslexic Mono as a Linux console font, plus the "Sant OS" boot splash in the same font (PSF2, 8x16: the SP's 640x480 screen stays 80x30).
 # Upstream ships the Mono variant only as a Glyphs source, so compile it with fontmake, then
 # rasterize it with tools/make-psf.py (which also draws the box and block characters Sant OS uses).
 { stdenvNoCC, fetchgit, python3, python3Packages }:
@@ -23,11 +23,14 @@ stdenvNoCC.mkDerivation {
     fontmake -g sources/opendyslexic-mono/OpenDyslexic-Mono.glyphs -o ttf \
       --output-dir ttf --feature-writer None
     python3 ${../tools/make-psf.py} ttf/OpenDyslexicMono-Regular.ttf 8 16 opendyslexic-mono-8x16.psf
+    # The boot splash, in the same font (used as the kernel's boot logo, see pkgs/kernel.nix).
+    python3 ${../tools/make-logo.py} ttf/OpenDyslexicMono-Regular.ttf "Sant OS" sant_os-splash.ppm
     runHook postBuild
   '';
 
   installPhase = ''
     install -Dm444 opendyslexic-mono-8x16.psf $out/share/consolefonts/opendyslexic-mono-8x16.psf
+    install -Dm444 sant_os-splash.ppm $out/share/sant_os/splash.ppm
     install -Dm444 OFL.txt $out/share/doc/opendyslexic/OFL.txt
   '';
 }
