@@ -80,6 +80,7 @@ pub struct App {
     today: i64,
     th: i32, tn: i32,
     msg: String,
+    help: bool,
     redraw: bool,
     full: bool,
     pub root_dir: Option<PathBuf>,
@@ -120,7 +121,7 @@ impl App {
         let places = Places::load(root_dir.as_deref());
         App {
             t: Term::new(), w: 80, h: 24, y0: 7, ltop: 12, lbot: 20, ih: 2, slots: 4, lx: 36, lw: 24, px: 63, pw: 30,
-            view: View::Day, item: 0, lsel: [0; 3], selday: 0, today: 0, th: 0, tn: 0, msg: String::new(),
+            view: View::Day, item: 0, lsel: [0; 3], selday: 0, today: 0, th: 0, tn: 0, msg: String::new(), help: true,
             redraw: false, full: false, root_dir, root_err, files, people, things, places, reader: None,
             picture: 0, fb: None, wfile, pane: Vec::new(),
         }
@@ -528,20 +529,25 @@ impl App {
         let n = self.w - 6;
         self.t.at(self.h - 2, 3).spaces(n);
         self.t.at(self.h - 2, 3);
-        let hint = if !self.msg.is_empty() {
-            self.msg.clone()
+        // Button legends for this screen (Select hides them); the right side shows where you are.
+        let (hint, right) = if !self.msg.is_empty() {
+            (self.msg.clone(), String::new())
+        } else if !self.help {
+            (String::new(), String::new())
         } else {
             match self.view {
-                View::Day => "↑↓ browse   ←→ switch   Enter open   Delete up   q quit".into(),
-                View::Month => "←→ day   ↑↓ week   Enter open day   Delete up   q quit".into(),
-                View::Reader => self.reader_status(),
-                View::Contents => "↑↓ choose   Enter go   Delete back".into(),
-                View::Focus => self.focus_status(),
-                View::Picture => String::new(),
+                View::Day => ("[A] Open  [B] Month  [L/R] Day  [Start] Today".into(), String::new()),
+                View::Month => ("[A] Open day  [←→] Day  [↑↓] Week  [B] Year".into(), String::new()),
+                View::Reader => ("[A]/[X] Focus  [Y] Contents  [L/R] Page  [B] Back".into(), self.reader_status()),
+                View::Contents => ("[A] Go  [B] Back".into(), String::new()),
+                View::Focus => ("[A] Play/Pause  [↑↓] Speed  [←→] Paragraph  [B] Back".into(), self.focus_status()),
+                View::Picture => (String::new(), String::new()),
             }
         };
-        let hint = clip(&hint, n.max(2) as usize);
+        let rw = nchars(&right) as i64;
+        let hint = clip(&hint, (n - if rw > 0 { rw + 2 } else { 0 }).max(2) as usize);
         self.t.dim(&hint);
+        if rw > 0 { self.t.at(self.h - 2, self.w - 3 - rw).dim(&right); }
     }
 
     fn clear_body(&mut self) {
@@ -580,7 +586,7 @@ impl App {
         }
         self.t.at(h - 1, 0).s("└").rep("─", w - 2).s("┘");
         let stamp = format!(" v{} ", VERSION);
-        self.t.at(h - 1, w - 1 - stamp.len() as i64).s(&stamp); // version stamp
+        self.t.at(h - 1, w - 2 - stamp.len() as i64).s(&stamp); // version stamp, ending where Bash's did
         self.t.at(2, 3).rep("─", w - 6); // rule under the header
         if let Some(r) = self.reader.as_mut() { r.wrap_w = 0; } // re-wrap for the new size
         self.draw_top();
@@ -691,12 +697,7 @@ impl App {
     fn reader_status(&self) -> String {
         let Some(r) = &self.reader else { return String::new() };
         let pct = self.percent(r.chapter, self.top_para(), 0);
-        if r.doc.chapters.len() > 1 {
-            format!("{}/{} {}%  ↑↓ line  ←→ page  L R part  c contents  f focus  Delete back",
-                r.chapter + 1, r.doc.chapters.len(), pct)
-        } else {
-            format!("{}%  ↑↓ line  ←→ page  f focus  Delete back", pct)
-        }
+        if r.doc.chapters.len() > 1 { format!("part {}/{}  {}%", r.chapter + 1, r.doc.chapters.len(), pct) } else { format!("{}%", pct) }
     }
 
     fn draw_reader(&mut self) {
@@ -748,15 +749,10 @@ impl App {
         match k {
             Key::Down => self.scroll(1),
             Key::Up => self.scroll(-1),
-            Key::Right => self.scroll(rows),
-            Key::Left => self.scroll(-rows),
-            Key::PgDn => { self.step_chapter(1); }
-            Key::PgUp => {
-                let at_top = self.reader.as_ref().map_or(true, |r| r.top == 0);
-                if at_top { self.step_chapter(-1); } else if let Some(r) = self.reader.as_mut() { r.top = 0; }
-            }
-            Key::Enter | Key::Char('c') => self.open_contents(),
-            Key::Char('f') => self.open_focus(),
+            Key::Right | Key::PgDn => self.scroll(rows),
+            Key::Left | Key::PgUp => self.scroll(-rows),
+            Key::Char('y') | Key::Char('c') => self.open_contents(),
+            Key::Enter | Key::Char('x') | Key::Char('f') => self.open_focus(),
             Key::Back => { self.save_place(); self.reader = None; self.view = View::Day; self.full = true; return; }
             _ => {}
         }
@@ -807,7 +803,7 @@ impl App {
                 self.view = View::Reader;
                 self.save_place();
             }
-            Key::Back | Key::Char('c') => self.view = View::Reader,
+            Key::Back | Key::Char('c') | Key::Char('y') => self.view = View::Reader,
             _ => {}
         }
     }
@@ -869,9 +865,7 @@ impl App {
 
     fn focus_status(&self) -> String {
         let Some(r) = &self.reader else { return String::new() };
-        format!("{} wpm  {}%  {}   ↑↓ speed  ←→ word  Enter {}  Delete back",
-            r.wpm, self.percent(r.chapter, r.fpara, r.fword), if r.playing { "playing" } else { "paused" },
-            if r.playing { "pause" } else { "play" })
+        format!("{} wpm  {}%{}", r.wpm, self.percent(r.chapter, r.fpara, r.fword), if r.playing { "" } else { "  paused" })
     }
 
     fn draw_focus(&mut self) {
@@ -909,21 +903,21 @@ impl App {
         match k {
             Key::Up => r.wpm = (r.wpm + 25).min(1500),
             Key::Down => r.wpm = r.wpm.saturating_sub(25).max(50),
-            Key::Right => { r.playing = false; self.focus_step(1); }
-            Key::Left => { r.playing = false; self.focus_step(-1); }
-            Key::PgDn => {
+            Key::PgDn => { r.playing = false; self.focus_step(1); }
+            Key::PgUp => { r.playing = false; self.focus_step(-1); }
+            Key::Right => {
                 r.playing = false;
                 if r.fpara + 1 < r.doc.chapters[r.chapter].paras.len() { r.fpara += 1; r.fword = 0; }
                 else if self.step_chapter(1) { if let Some(r) = self.reader.as_mut() { r.fpara = 0; r.fword = 0; } }
             }
-            Key::PgUp => { r.playing = false; if r.fword > 0 { r.fword = 0 } else if r.fpara > 0 { r.fpara -= 1; } }
+            Key::Left => { r.playing = false; if r.fword > 0 { r.fword = 0 } else if r.fpara > 0 { r.fpara -= 1; } }
             Key::Enter => {
                 r.playing = !r.playing;
                 let d = self.word_delay();
                 if let Some(r) = self.reader.as_mut() { r.next_tick = Instant::now() + d; }
                 if self.reader.as_ref().map_or(false, |r| !r.playing) { self.save_place(); }
             }
-            Key::Back | Key::Char('f') => {
+            Key::Back | Key::Char('f') | Key::Char('x') => {
                 let para = r.fpara;
                 self.save_place();
                 self.view = View::Reader;
@@ -1016,6 +1010,10 @@ impl App {
             (View::Month, Key::Down) => self.selday += 7,
             (View::Month, Key::Enter) => { self.view = View::Day; self.full = true; }
             (View::Month, Key::Back) => self.msg = "Year view: not built yet".into(),
+            (_, Key::PgUp) => self.selday -= 1,
+            (_, Key::PgDn) => self.selday += 1,
+            (_, Key::Char('x')) => self.msg = "Options: not built yet".into(),
+            (_, Key::Char('y')) => self.msg = "New and edit: not built yet".into(),
             _ => {}
         }
     }
@@ -1042,7 +1040,18 @@ impl App {
                         self.save_place();
                         break;
                     }
-                    if let Some(k) = k {
+                    if k == Some(Key::Char('\t')) {
+                        self.help = !self.help; // Select
+                    } else if k == Some(Key::Home) {
+                        // Start: home to today's day view, closing any book or picture.
+                        if self.view == View::Picture { image::Fb::graphics(false); }
+                        self.save_place();
+                        self.reader = None;
+                        self.update_today();
+                        self.selday = self.today;
+                        self.view = View::Day;
+                        self.full = true;
+                    } else if let Some(k) = k {
                         match self.view {
                             View::Day | View::Month => self.day_key(k),
                             View::Reader => self.reader_key(k),

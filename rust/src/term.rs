@@ -15,7 +15,7 @@ extern "C" fn on_quit(_: libc::c_int) {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
-    Up, Down, Left, Right, Enter, Back, PgUp, PgDn, Char(char),
+    Up, Down, Left, Right, Enter, Back, PgUp, PgDn, Home, Char(char),
 }
 
 pub struct Term {
@@ -137,8 +137,9 @@ impl Term {
                 b'B' => (Some(Key::Down), 3),
                 b'C' => (Some(Key::Right), 3),
                 b'D' => (Some(Key::Left), 3),
-                b'3' | b'5' | b'6' if p.len() >= 4 && p[3] == b'~' => (
-                    Some(match p[2] { b'3' => Key::Back, b'5' => Key::PgUp, _ => Key::PgDn }),
+                b'H' => (Some(Key::Home), 3),
+                b'1' | b'3' | b'5' | b'6' | b'7' if p.len() >= 4 && p[3] == b'~' => (
+                    Some(match p[2] { b'3' => Key::Back, b'5' => Key::PgUp, b'6' => Key::PgDn, _ => Key::Home }),
                     4,
                 ),
                 _ => {
