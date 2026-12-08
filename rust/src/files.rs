@@ -57,13 +57,3 @@ pub fn base_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The name without its extension, for list rows.
-pub fn stem(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-pub fn size_text(n: u64) -> String {
-    if n < 1024 { format!("{} B", n) }
-    else if n < 1024 * 1024 { format!("{} KB", (n + 512) / 1024) }
-    else { format!("{}.{} MB", n / 1048576, (n % 1048576) * 10 / 1048576) }
-}

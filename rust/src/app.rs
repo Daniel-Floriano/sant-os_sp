@@ -1,14 +1,14 @@
-//! The screens. The day view, month view, frame and header are a direct port of the Bash version
-//! (v0.9.1), drawn with the same escape sequences at the same places, so the screens match cell for
-//! cell. The reader, contents, focus mode and picture viewer are new.
+//! The screens, drawn the same way as the C version: each frame is drawn from scratch into a cell
+//! grid, and only the changed cells go to the terminal. Day and month views follow the Bash
+//! prototype (v0.9.1); the reader, contents, focus mode, pictures and settings are new.
 
 use crate::cal::*;
 use crate::doc::{self, Doc};
 use crate::files::{self, Files};
 use crate::image;
 use crate::places::{Place, Places};
-use crate::term::{Key, Term, QUIT, RESIZED};
-use crate::text::{clip, dwidth, nchars, take, wrap};
+use crate::term::{Key, Screen, Term, BOLD, DIM, QUIT, RESIZED, REV, UNDER};
+use crate::text::{clip, dwidth, nchars, wrap};
 use crate::vcf::{Person, RS};
 use core::sync::atomic::Ordering;
 use std::path::PathBuf;
@@ -16,10 +16,8 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const TITLE_1: &str = "█▄ █ █▀█ █ █ █▀█ █▀";
+const TITLE_1: &str = "█▄ █ █▀█ █ █ █▀█ █▀"; // "Nouns" in two rows of block letters
 const TITLE_2: &str = "█ ▀█ █▄█ █▄█ █ █ ▄█";
-const TITLE_ROW: i64 = 4;
-const TITLE_COL: i64 = 4;
 const ITEMS: [&str; 3] = ["People", "Places", "Things"];
 const PEOPLE: usize = 0;
 const THINGS: usize = 2;
@@ -30,14 +28,23 @@ const PW_MAX: i64 = 48;
 const MONTHS: [&str; 12] = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST",
     "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 const DAYNAMES: [&str; 7] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+const SIZES: [&str; 3] = ["small", "medium", "large"];
+const SIZE_NOTE: [&str; 3] = ["80 × 30 characters", "64 × 24 characters", "53 × 20 characters"];
+
+/// Block letters for the month heading: 4 pixel rows per glyph ('#' on), the same table as c/views.c.
+const BLOCKS: [&str; 37] = [
+    "A###|#.#|###|#.#", "B##.|###|#.#|###", "C###|#..|#..|###", "D##.|#.#|#.#|##.", "E###|##.|#..|###",
+    "F###|##.|#..|#..", "G###|#..|#.#|###", "H#.#|###|#.#|#.#", "I###|.#.|.#.|###", "J..#|..#|#.#|###",
+    "K#.#|##.|#.#|#.#", "L#..|#..|#..|###", "M#...#|##.##|#.#.#|#...#", "N#..#|##.#|#.##|#..#",
+    "O###|#.#|#.#|###", "P###|#.#|###|#..", "Q###|#.#|###|..#", "R###|#.#|##.|#.#", "S###|#..|..#|###",
+    "T###|.#.|.#.|.#.", "U#.#|#.#|#.#|###", "V#.#|#.#|#.#|.#.", "W#...#|#.#.#|##.##|#...#", "X#.#|.#.|.#.|#.#",
+    "Y#.#|#.#|.#.|.#.", "Z###|..#|#..|###", "0###|#.#|#.#|###", "1.#.|##.|.#.|###", "2##.|..#|#..|###",
+    "3###|.##|..#|###", "4#.#|#.#|###|..#", "5###|##.|..#|##.", "6#..|###|#.#|###", "7###|..#|.#.|.#.",
+    "8###|###|#.#|###", "9###|#.#|###|..#", " ..|..|..|..",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View { Day, Month, Reader, Contents, Focus, Picture }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Style { Bold, Dim, Normal, Rule }
-
-struct PaneLine { label: String, indent: usize, text: String, style: Style }
+enum View { Day, Month, Reader, Contents, Focus, Picture, Settings }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThingKind { Book, Picture, Note }
@@ -45,34 +52,39 @@ enum ThingKind { Book, Picture, Note }
 struct Thing {
     path: PathBuf,
     kind: ThingKind,
-    meta: Option<(String, String, usize)>, // book: title, author, parts (read when first shown)
+    meta: bool,
+    title: String,
+    author: String,
+    err: String,
+    parts: usize,
+    size: Option<(usize, usize)>,
 }
 
-/// One wrapped line of the reader.
-struct Line { text: String, para: usize, heading: bool }
+struct Word { w: String, blk: usize }
 
+/// An open book or note: the wrapped part, and the words of the part for focus mode.
 struct Reader {
     path: PathBuf,
     doc: Doc,
-    chapter: usize,
+    p: Place,
+    lines: Vec<(String, usize, bool)>, // text, paragraph, bold
+    wrapped: Option<(usize, usize)>,   // (width, part) the lines were made for
     top: usize,
-    lines: Vec<Line>,
-    wrap_w: usize,
-    para_line: Vec<usize>, // first line of each paragraph
-    total_words: usize,
-    // focus mode
-    wpm: u32,
-    fpara: usize,
-    fword: usize,
+    words: Vec<Word>,
+    words_ch: Option<usize>,
+    wi: usize,
     playing: bool,
-    next_tick: Instant,
-    csel: usize, // selected row in the contents
+    due: Instant,
+    fview: u8, // 0 word, 1 sentence, 2 page
+    page0: usize,
+    csel: usize,
 }
 
 pub struct App {
     t: Term,
-    w: i64, h: i64, y0: i64,
-    ltop: i64, lbot: i64, ih: i64, slots: i64, lx: i64, lw: i64, px: i64, pw: i64,
+    s: Screen,
+    w: i64, h: i64,
+    y1: i64, ltop: i64, lbot: i64, ih: i64, slots: i64, lx: i64, lw: i64, px: i64, pw: i64,
     view: View,
     item: usize,
     lsel: [usize; 3],
@@ -81,62 +93,48 @@ pub struct App {
     th: i32, tn: i32,
     msg: String,
     help: bool,
-    redraw: bool,
-    full: bool,
-    pub root_dir: Option<PathBuf>,
-    pub root_err: String,
-    pub files: Files,
-    pub people: Vec<Person>,
+    quit: bool,
+    root_dir: Option<PathBuf>,
+    root_err: String,
+    files: Files,
+    people: Vec<Person>,
     things: Vec<Thing>,
     places: Places,
-    reader: Option<Reader>,
-    picture: usize,
+    r: Option<Reader>,
+    pic: usize,
     fb: Option<image::Fb>,
-    wfile: PathBuf,
-    pane: Vec<PaneLine>,
+    size_cur: usize,
+    size_sel: usize,
+    pane: Vec<(String, usize, String, char)>, // label, indent, text, style (b d n r)
 }
 
-fn sort_ci(v: &mut [PathBuf]) {
-    v.sort_by_key(|p| files::base_name(p).to_lowercase());
+fn by_name(v: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v = v.to_vec();
+    v.sort_by(|a, b| files::base_name(a).to_lowercase().cmp(&files::base_name(b).to_lowercase()).then(a.cmp(b)));
+    v
 }
 
 impl App {
     pub fn new(root_dir: Option<PathBuf>, root_err: String, files: Files, people: Vec<Person>) -> App {
         let mut things = Vec::new();
-        let mut add = |v: &[PathBuf], kind| {
-            let mut v = v.to_vec();
-            sort_ci(&mut v);
-            things.extend(v.into_iter().map(|path| Thing { path, kind, meta: None }));
-        };
-        add(&files.epub, ThingKind::Book);
-        add(&files.pictures, ThingKind::Picture);
         let mut notes = files.md.clone();
         notes.extend(files.txt.iter().cloned());
-        add(&notes, ThingKind::Note);
-        let home = std::env::var("HOME").unwrap_or_default();
-        let wfile = std::env::var("SANT_WEATHER_FILE").map(PathBuf::from).unwrap_or_else(|_| {
-            let data = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", home));
-            PathBuf::from(data).join("sant-os").join("weather")
-        });
+        for (list, kind) in [(&files.epub, ThingKind::Book), (&files.pictures, ThingKind::Picture), (&notes, ThingKind::Note)] {
+            for path in by_name(list) {
+                let title = files::base_name(&path);
+                things.push(Thing { path, kind, meta: false, title, author: String::new(), err: String::new(), parts: 0, size: None });
+            }
+        }
         let places = Places::load(root_dir.as_deref());
         App {
-            t: Term::new(), w: 80, h: 24, y0: 7, ltop: 12, lbot: 20, ih: 2, slots: 4, lx: 36, lw: 24, px: 63, pw: 30,
+            t: Term::new(), s: Screen::new(), w: 80, h: 24, y1: 0, ltop: 0, lbot: 0, ih: 2, slots: 1, lx: 0, lw: 24, px: 0, pw: 30,
             view: View::Day, item: 0, lsel: [0; 3], selday: 0, today: 0, th: 0, tn: 0, msg: String::new(), help: true,
-            redraw: false, full: false, root_dir, root_err, files, people, things, places, reader: None,
-            picture: 0, fb: None, wfile, pane: Vec::new(),
+            quit: false, root_dir, root_err, files, people, things, places, r: None, pic: 0, fb: None,
+            size_cur: 0, size_sel: 0, pane: Vec::new(),
         }
     }
 
-    // ---------- small helpers ----------
-    fn center(&mut self, row: i64, text: &str) {
-        let w = dwidth(text) as i64;
-        self.t.at(row, (self.w - w) / 2).s(text);
-    }
-
-    fn clear_row(&mut self, row: i64) {
-        let n = self.w - 2;
-        self.t.at(row, 1).spaces(n);
-    }
+    fn put(&mut self, y: i64, x: i64, s: &str, at: u8) { self.s.put(y, x, s, at); }
 
     fn update_today(&mut self) {
         let (d, h, m) = now_local();
@@ -145,45 +143,59 @@ impl App {
         self.tn = m;
     }
 
-    // ---------- header ----------
+    // ---------- frame, header, footer ----------
     fn draw_header(&mut self) {
         self.update_today();
         let (y, m, d) = civil_from_days(self.selday);
-        let mut line = format!("{:04}.{:02}.{:02}", y, m, d);
         let moon = moon_face(self.selday * 86400 + 43200);
-        if self.selday == self.today {
-            line += &format!("  {:02}:{:02}  {}", self.th, self.tn, moon);
-            let weather = std::fs::read(&self.wfile).ok().map(|b| {
-                let s = String::from_utf8_lossy(&b).into_owned();
-                let first: String = s.split('\n').next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
-                take(&first, 40).to_string()
+        let line = if self.selday == self.today {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let wf = std::env::var("SANT_WEATHER_FILE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                match std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty()) {
+                    Some(x) => format!("{}/sant-os/weather", x),
+                    None => format!("{}/.local/share/sant-os/weather", home),
+                }
+            });
+            let weather: String = std::fs::read(&wf).ok().map(|b| {
+                String::from_utf8_lossy(&b).split('\n').next().unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect()
             }).unwrap_or_default();
-            if !weather.is_empty() {
-                line += "  ";
-                line += &weather;
-            }
+            format!("{:04}.{:02}.{:02}  {:02}:{:02}  {}{}{}", y, m, d, self.th, self.tn, moon, if weather.is_empty() { "" } else { "  " }, weather)
         } else {
-            line += "  ";
-            line += moon;
-        }
-        self.clear_row(1);
-        self.center(1, &line);
+            format!("{:04}.{:02}.{:02}  {}", y, m, d, moon)
+        };
+        let x = (self.w - dwidth(&line) as i64) / 2;
+        self.put(1, x, &line, 0);
     }
 
-    /// Header for the reader screens: the book's title (and author), centred.
-    fn draw_book_header(&mut self) {
-        let Some(r) = &self.reader else { return };
-        let mut line = r.doc.title.clone();
-        if !r.doc.author.is_empty() { line = format!("{}  ·  {}", line, r.doc.author); }
-        let line = clip(&line, (self.w - 6).max(4) as usize);
-        self.clear_row(1);
-        self.center(1, &line);
+    fn draw_frame(&mut self) {
+        let (w, h) = (self.w, self.h);
+        self.put(0, 0, "┌", 0); self.s.fill(0, 1, "─", w - 2, 0); self.put(0, w - 1, "┐", 0);
+        for y in 1..h - 1 { self.put(y, 0, "│", 0); self.put(y, w - 1, "│", 0); }
+        self.put(h - 1, 0, "└", 0); self.s.fill(h - 1, 1, "─", w - 2, 0); self.put(h - 1, w - 1, "┘", 0);
+        let v = format!(" v{} ", VERSION);
+        self.put(h - 1, w - 2 - v.len() as i64, &v, 0); // ends two cells before the corner, like the prototype
+        self.s.fill(2, 3, "─", w - 6, 0);
+        self.draw_header();
+    }
+
+    /// The footer: button help (hidden with Select) or a message on the left, and `right` at the right.
+    fn draw_msg(&mut self, help: &str, right: &str) {
+        let mut maxw = self.w - 6;
+        if !right.is_empty() {
+            let rw = dwidth(right) as i64;
+            self.put(self.h - 2, self.w - 3 - rw, right, DIM);
+            maxw -= rw + 2;
+        }
+        if self.msg.is_empty() && !self.help { return; }
+        let s = clip(if self.msg.is_empty() { help } else { &self.msg }, maxw.max(2) as usize);
+        self.put(self.h - 2, 3, &s, DIM);
     }
 
     // ---------- layout of the list and the pane ----------
     fn compute_layout(&mut self) {
-        let y1 = self.y0 + 3;
-        self.ltop = y1 + 2;
+        let y0 = (self.h * 3 / 10).max(5);
+        self.y1 = y0 + 3;
+        self.ltop = self.y1 + 2;
         self.lbot = self.h - 4;
         let rows = self.lbot - self.ltop + 1;
         self.ih = if rows >= 6 { 2 } else { 1 };
@@ -201,835 +213,841 @@ impl App {
             self.lx = self.px - self.lw - 3;
             if self.lx < 3 { self.lx = 3; self.lw = self.px - 3 - self.lx; }
         }
-        if self.pw > PW_MAX { self.pw = PW_MAX; }
-    }
-
-    fn list_count(&self) -> usize {
-        match self.item { PEOPLE => self.people.len(), THINGS => self.things.len(), _ => 0 }
+        self.pw = self.pw.min(PW_MAX);
     }
 
     // ---------- the detail pane ----------
-    fn pane_add(&mut self, label: &str, indent: usize, text: &str, style: Style) {
-        self.pane.push(PaneLine { label: label.into(), indent, text: text.into(), style });
+    fn pane_add(&mut self, label: &str, indent: usize, text: &str, style: char) {
+        self.pane.push((label.into(), indent, text.into(), style));
     }
 
-    fn pane_text(&mut self, label: &str, indent: usize, text: &str, width: usize, style: Style) {
-        for (i, l) in wrap(text, width).iter().enumerate() {
-            self.pane_add(if i == 0 { label } else { "" }, indent, l, style);
-        }
+    fn pane_text(&mut self, label: &str, indent: usize, text: &str, width: usize, style: char) {
+        for (i, l) in wrap(text, width).iter().enumerate() { self.pane_add(if i == 0 { label } else { "" }, indent, l, style); }
     }
 
     fn build_person_pane(&mut self, i: usize, w: usize) {
-        let tw = w.saturating_sub(LABW);
+        let tw = w - LABW;
+        let p = &self.people[i];
+        let (name, src) = (p.name.clone(), p.src.clone());
+        let fields: Vec<_> = p.fields.iter().map(|f| (f.kind.clone(), f.label.clone(), f.value.clone())).collect();
         self.pane.clear();
-        let name = self.people[i].name.clone();
-        self.pane_text("", 0, &name, w, Style::Bold);
-        self.pane_add("", 0, "", Style::Rule);
-        let mut note = String::new();
-        let fields: Vec<(String, String, String)> =
-            self.people[i].fields.iter().map(|f| (f.kind.clone(), f.label.clone(), f.value.clone())).collect();
+        self.pane_text("", 0, &name, w, 'b');
+        self.pane_add("", 0, "", 'r');
+        let mut note = None;
         for (kind, lab, val) in fields {
-            if kind == "note" { note = val; continue; }
-            let mut txt = val;
-            if !lab.is_empty() { txt = format!("{} ({})", txt, lab); }
-            let kind = match kind.as_str() { "nick" => "aka".to_string(), "rev" => "updated".to_string(), k => k.to_string() };
-            self.pane_text(&kind, LABW, &txt, tw, Style::Normal);
+            if kind == "note" { note = Some(val); continue; }
+            let v = val.replace(RS, " / ");
+            let txt = if lab.is_empty() { v } else { format!("{} ({})", v, lab) };
+            let kind = match kind.as_str() { "nick" => "aka", "rev" => "updated", k => k };
+            self.pane_text(&kind.to_string(), LABW, &txt, tw, 'n');
         }
-        if !note.is_empty() {
-            self.pane_add("", 0, "", Style::Rule);
-            let note = note.replace(RS, "\n");
-            self.pane_text("", 0, &note, w, Style::Normal);
+        if let Some(n) = note {
+            self.pane_add("", 0, "", 'r');
+            self.pane_text("", 0, &n.replace(RS, "\n"), w, 'n');
         }
-        self.pane_add("", 0, "", Style::Normal);
-        let src = self.people[i].src.clone();
-        self.pane_text("file", LABW, &src, tw, Style::Dim);
-    }
-
-    fn file_summary(&mut self) {
-        let f = &self.files;
-        let rows = [
-            ("vcf", format!("{} contact files", f.vcf.len())), ("ics", format!("{} calendar files", f.ics.len())),
-            ("csv", format!("{} tables", f.csv.len())), ("md", format!("{} notes", f.md.len())),
-            ("txt", format!("{} text files", f.txt.len())), ("mkv", format!("{} videos", f.mkv.len())),
-            ("flac", format!("{} audio files", f.flac.len())), ("ffv1", format!("{} video files", f.ffv1.len())),
-        ];
-        for (l, t) in rows { self.pane_add(l, LABW, &t, Style::Dim); }
+        self.pane_add("", 0, "", 'n');
+        self.pane_text("file", LABW, &src, tw, 'd');
     }
 
     fn build_info_pane(&mut self, w: usize) {
         self.pane.clear();
-        self.pane_text("", 0, ITEMS[self.item], w, Style::Bold);
-        self.pane_add("", 0, "", Style::Rule);
-        self.pane_text("", 0, "Not built yet.", w, Style::Normal);
-        self.pane_add("", 0, "", Style::Normal);
+        self.pane_text("", 0, ITEMS[self.item], w, 'b');
+        self.pane_add("", 0, "", 'r');
+        self.pane_text("", 0, "Not built yet.", w, 'n');
+        self.pane_add("", 0, "", 'n');
         if let Some(d) = self.root_dir.clone() {
-            self.pane_text("", 0, &format!("Looking in {}", d.display()), w, Style::Dim);
-            self.pane_add("", 0, "", Style::Normal);
-            self.file_summary();
+            self.pane_text("", 0, &format!("Looking in {}", d.display()), w, 'd');
+            self.pane_add("", 0, "", 'n');
+            let f = &self.files;
+            let rows = [("vcf", f.vcf.len(), "contact files"), ("ics", f.ics.len(), "calendar files"), ("csv", f.csv.len(), "tables"),
+                ("md", f.md.len(), "notes"), ("txt", f.txt.len(), "text files"), ("epub", f.epub.len(), "books"),
+                ("img", f.pictures.len(), "pictures"), ("mkv", f.mkv.len(), "videos"), ("flac", f.flac.len(), "audio files"),
+                ("ffv1", f.ffv1.len(), "video files")];
+            for (l, n, what) in rows { self.pane_add(l, LABW, &format!("{} {}", n, what), 'd'); }
         }
     }
 
-    fn no_folder_text(&self, what: &str) -> String {
-        if !self.root_err.is_empty() {
-            self.root_err.clone()
-        } else if let Some(d) = &self.root_dir {
-            format!("No {} found in {}", what, d.display())
-        } else {
-            "No folder found. Make a folder named sample next to this program, or start with: sant_os /path/to/folder".into()
-        }
-    }
-
-    fn build_empty_people_pane(&mut self, w: usize) {
+    fn build_empty_pane(&mut self, w: usize) {
         self.pane.clear();
-        self.pane_text("", 0, "No contacts yet", w, Style::Bold);
-        self.pane_add("", 0, "", Style::Rule);
-        let t = self.no_folder_text(".vcf files");
-        self.pane_text("", 0, &t, w, Style::Normal);
-    }
-
-    fn build_empty_things_pane(&mut self, w: usize) {
-        self.pane.clear();
-        self.pane_text("", 0, "No books, pictures or notes yet", w, Style::Bold);
-        self.pane_add("", 0, "", Style::Rule);
-        let t = self.no_folder_text(".epub, picture or note files");
-        self.pane_text("", 0, &t, w, Style::Normal);
-        self.pane_add("", 0, "", Style::Normal);
-        self.pane_text("", 0, "Books: .epub. Pictures: .png .jpg .gif .bmp. Notes: .md .txt.", w, Style::Dim);
+        let (head, what) = if self.item == PEOPLE { ("No contacts yet", ".vcf files") } else { ("Nothing here yet", "books, pictures or notes") };
+        self.pane_text("", 0, head, w, 'b');
+        self.pane_add("", 0, "", 'r');
+        let t = if !self.root_err.is_empty() { self.root_err.clone() }
+            else if let Some(d) = &self.root_dir { format!("No {} found in {}", what, d.display()) }
+            else { "No folder found. Make a folder named sample next to this program, or start with: sant_os /path/to/folder".into() };
+        self.pane_text("", 0, &t, w, 'n');
     }
 
     fn thing_meta(&mut self, i: usize) {
         let t = &mut self.things[i];
-        if t.kind == ThingKind::Book && t.meta.is_none() {
-            t.meta = Some(match doc::epub_meta(&t.path) {
-                Some(m) => (if m.title.is_empty() { files::stem(&t.path) } else { m.title }, m.author, m.spine.len()),
-                None => (files::stem(&t.path), String::new(), 0),
-            });
-        }
-    }
-
-    /// The name and the second line of a row in the Things list.
-    fn thing_row(&mut self, i: usize) -> (String, String) {
-        self.thing_meta(i);
-        let t = &self.things[i];
-        let ext = t.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if t.meta { return; }
+        t.meta = true;
         match t.kind {
-            ThingKind::Book => {
-                let (title, author, _) = t.meta.clone().unwrap_or_default();
-                (title, if author.is_empty() { "book".into() } else { author })
+            ThingKind::Book => match doc::epub_meta(&t.path) {
+                Some(m) if !m.spine.is_empty() => {
+                    if !m.title.is_empty() { t.title = m.title; }
+                    t.author = m.author;
+                    t.parts = m.spine.len();
+                }
+                Some(_) => t.err = "This book has no chapters.".into(),
+                None => t.err = "This does not look like an EPUB book.".into(),
+            },
+            ThingKind::Picture => {
+                t.size = image::dimensions(&t.path);
+                if t.size.is_none() { t.err = "This picture could not be read.".into(); }
             }
-            ThingKind::Picture => (files::stem(&t.path), format!("picture, {}", ext)),
-            ThingKind::Note => (files::stem(&t.path), format!("note, {}", ext)),
+            ThingKind::Note => {}
         }
     }
 
     fn build_thing_pane(&mut self, i: usize, w: usize) {
-        let tw = w.saturating_sub(LABW);
-        self.pane.clear();
+        let tw = w - LABW;
         self.thing_meta(i);
-        let path = self.things[i].path.clone();
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        match self.things[i].kind {
+        self.pane.clear();
+        let t = &self.things[i];
+        let (title, err, author, parts, kind, size, path) = (t.title.clone(), t.err.clone(), t.author.clone(), t.parts, t.kind, t.size, t.path.clone());
+        self.pane_text("", 0, &title, w, 'b');
+        self.pane_add("", 0, "", 'r');
+        if !err.is_empty() { self.pane_text("", 0, &err, w, 'n'); }
+        match kind {
             ThingKind::Book => {
-                let (title, author, parts) = self.things[i].meta.clone().unwrap_or_default();
-                self.pane_text("", 0, &title, w, Style::Bold);
-                self.pane_add("", 0, "", Style::Rule);
-                if !author.is_empty() { self.pane_text("author", LABW, &author, tw, Style::Normal); }
-                self.pane_text("parts", LABW, &parts.to_string(), tw, Style::Normal);
-                match self.places.get(&path) {
-                    Some(p) => self.pane_text("place", LABW, &format!("part {}, paragraph {}", p.chapter + 1, p.para + 1), tw, Style::Normal),
-                    None => self.pane_text("place", LABW, "not started", tw, Style::Normal),
-                }
+                if !author.is_empty() { self.pane_text("by", LABW, &author, tw, 'n'); }
+                if parts > 0 { self.pane_text("length", LABW, &format!("{} {}", parts, if parts == 1 { "part" } else { "parts" }), tw, 'n'); }
             }
-            ThingKind::Picture => {
-                self.pane_text("", 0, &files::stem(&path), w, Style::Bold);
-                self.pane_add("", 0, "", Style::Rule);
-                if let Some((pw, ph)) = image::dimensions(&path) {
-                    self.pane_text("size", LABW, &format!("{} × {}", pw, ph), tw, Style::Normal);
-                }
-            }
+            ThingKind::Picture => if let Some((pw, ph)) = size { self.pane_text("size", LABW, &format!("{} × {} pixels", pw, ph), tw, 'n') },
             ThingKind::Note => {
-                self.pane_text("", 0, &files::stem(&path), w, Style::Bold);
-                self.pane_add("", 0, "", Style::Rule);
-                if let Some(d) = doc::load_note(&path) {
-                    for (k, p) in d.chapters[0].paras.iter().take(12).enumerate() {
-                        if k > 0 { self.pane_add("", 0, "", Style::Normal); }
-                        self.pane_text("", 0, &p.text, w, if p.heading { Style::Bold } else { Style::Normal });
-                    }
-                }
+                let md = files::base_name(&path).to_lowercase().contains(".md");
+                self.pane_text("type", LABW, if md { "Markdown note" } else { "text" }, tw, 'n');
             }
         }
-        self.pane_add("", 0, "", Style::Normal);
-        let name = files::base_name(&path);
-        self.pane_text("file", LABW, &format!("{}, {}", name, files::size_text(size)), tw, Style::Dim);
+        if kind != ThingKind::Picture {
+            if let Some(p) = self.places.get(&path).filter(|p| p.chapter > 0 || p.para > 0) {
+                let s = if kind == ThingKind::Book && parts > 0 { format!("part {} of {}", p.chapter + 1, parts) } else { format!("paragraph {}", p.para + 1) };
+                self.pane_text("place", LABW, &s, tw, 'n');
+            }
+        }
+        self.pane_add("", 0, "", 'n');
+        self.pane_text("file", LABW, &files::base_name(&path), tw, 'd');
+        self.pane_add("", 0, "", 'n');
+        self.pane_text("", 0, if kind == ThingKind::Picture { "[A] to look" } else { "[A] to read" }, w, 'd');
     }
 
     fn draw_pane_lines(&mut self) {
-        let n = self.pane.len() as i64;
-        let avail = self.lbot - self.ltop + 1;
-        let rule = "─".repeat(self.pw.max(0) as usize);
+        let avail = (self.lbot - self.ltop + 1) as usize;
         let lines = core::mem::take(&mut self.pane);
-        for (r, pl) in lines.iter().enumerate() {
-            let r = r as i64;
-            if r >= avail { break; }
-            self.t.at(self.ltop + r, self.px);
-            if n > avail && r == avail - 1 {
-                self.t.dim(&format!("… {} more lines", n - r));
+        for (r, (label, indent, text, style)) in lines.iter().enumerate().take(avail) {
+            let y = self.ltop + r as i64;
+            if lines.len() > avail && r == avail - 1 {
+                self.put(y, self.px, &format!("… {} more lines", lines.len() - r), DIM);
                 break;
             }
-            if !pl.label.is_empty() {
-                self.t.dim(&format!("{:<7}", pl.label)).s(" ");
-            } else if pl.indent > 0 {
-                self.t.spaces(pl.indent as i64);
+            let mut x = self.px;
+            if !label.is_empty() {
+                let l = format!("{:<7} ", label);
+                self.put(y, x, &l, DIM);
+                x += dwidth(&l) as i64;
+            } else {
+                x += *indent as i64;
             }
-            match pl.style {
-                Style::Bold => { self.t.bold(&pl.text); }
-                Style::Dim => { self.t.dim(&pl.text); }
-                Style::Rule => { self.t.dim(&rule); }
-                Style::Normal => { self.t.s(&pl.text); }
+            match style {
+                'b' => self.put(y, x, text, BOLD),
+                'd' => self.put(y, x, text, DIM),
+                'r' => self.s.fill(y, x, "─", self.pw, DIM),
+                _ => self.put(y, x, text, 0),
             }
         }
         self.pane = lines;
     }
 
     // ---------- day view ----------
-    fn draw_items(&mut self) {
-        let y1 = self.y0 + 3;
-        self.clear_row(y1);
-        for (i, name) in ITEMS.iter().enumerate() {
-            let text = format!(" {} ", name);
-            let tl = nchars(&text) as i64;
-            let x = self.w / 2 + (i as i64 - self.item as i64) * GAP - tl / 2;
-            if x < 1 || x + tl > self.w - 1 { continue; }
-            self.t.at(y1, x);
-            if i == self.item { self.t.s("\x1b[7;1m").s(&text).s("\x1b[27;22m"); } else { self.t.s(&text); }
-        }
+    fn list_count(&self) -> usize {
+        match self.item { PEOPLE => self.people.len(), THINGS => self.things.len(), _ => 0 }
     }
 
-    fn draw_list(&mut self) {
-        for y in (self.ltop - 1)..=(self.h - 3) { self.clear_row(y); }
-        for y in self.ltop..=self.lbot { self.t.at(y, self.px - 2).dim("│"); }
+    fn row_text(&mut self, i: usize) -> (String, String) {
+        if self.item == PEOPLE { return (self.people[i].name.clone(), self.people[i].sub.clone()); }
+        self.thing_meta(i);
+        let t = &self.things[i];
+        let sub = match t.kind {
+            ThingKind::Book => if t.author.is_empty() { "book".into() } else { t.author.clone() },
+            ThingKind::Picture => t.size.map_or("picture".into(), |(w, h)| format!("picture, {} × {}", w, h)),
+            ThingKind::Note => "note".into(),
+        };
+        (t.title.clone(), sub)
+    }
+
+    fn draw_day(&mut self) {
+        self.compute_layout();
+        self.draw_frame();
+        self.put(4, 4, TITLE_1, 0);
+        self.put(5, 4, TITLE_2, 0);
+        // The row slides: the selected item is always in the middle; nothing wraps around.
+        for (i, name) in ITEMS.iter().enumerate() {
+            let text = format!(" {} ", name);
+            let len = text.len() as i64;
+            let x = self.w / 2 + (i as i64 - self.item as i64) * GAP - len / 2;
+            if x < 1 || x + len > self.w - 1 { continue; }
+            self.put(self.y1, x, &text, if i == self.item { REV | BOLD } else { 0 });
+        }
+        for y in self.ltop..=self.lbot { self.put(y, self.px - 2, "│", DIM); }
         let n = self.list_count();
-        let mut sel = self.lsel[self.item];
         let lw = (self.lw - 2).max(0) as usize;
-        if n > 0 && (self.item == PEOPLE || self.item == THINGS) {
-            if sel >= n { sel = n - 1; self.lsel[self.item] = sel; }
+        if n > 0 {
+            let sel = self.lsel[self.item].min(n - 1);
+            self.lsel[self.item] = sel;
             // The selected row is always the top slot, so the list rises as you press Down.
-            let mut k = 0;
-            while k < self.slots as usize && sel + k < n {
-                let i = sel + k;
+            for k in 0..(self.slots as usize).min(n - sel) {
+                let (name, sub) = self.row_text(sel + k);
                 let y = self.ltop + k as i64 * self.ih;
-                let (name, sub) = if self.item == PEOPLE {
-                    (self.people[i].name.clone(), self.people[i].sub.clone())
-                } else {
-                    self.thing_row(i)
-                };
                 let name = clip(&name, lw);
-                self.t.at(y, self.lx);
-                if k == 0 { self.t.s("\x1b[7;1m ").s(&name).s(" \x1b[27;22m"); } else { self.t.s(" ").s(&name); }
-                if self.ih == 2 {
-                    let s = clip(&sub, lw);
-                    self.t.at(y + 1, self.lx + 1).dim(&s);
-                }
-                k += 1;
+                if k == 0 { self.put(y, self.lx, &format!(" {} ", name), REV | BOLD); } else { self.put(y, self.lx, &format!(" {}", name), 0); }
+                if self.ih == 2 { let s = clip(&sub, lw); self.put(y + 1, self.lx + 1, &s, DIM); }
             }
-            if sel > 0 { self.t.at(self.ltop - 1, self.lx).dim(&format!("▲ {}", sel)); }
+            if sel > 0 { self.put(self.ltop - 1, self.lx, &format!("▲ {}", sel), DIM); }
             let below = n as i64 - sel as i64 - self.slots;
-            if below > 0 { self.t.at(self.lbot + 1, self.lx).dim(&format!("▼ {}", below)); }
+            if below > 0 { self.put(self.lbot + 1, self.lx, &format!("▼ {}", below), DIM); }
             if self.item == PEOPLE { self.build_person_pane(sel, self.pw as usize); } else { self.build_thing_pane(sel, self.pw as usize); }
-        } else if self.item == PEOPLE {
-            self.t.at(self.ltop, self.lx).dim("(no contacts)");
-            self.build_empty_people_pane(self.pw as usize);
-        } else if self.item == THINGS {
-            self.t.at(self.ltop, self.lx).dim("(nothing yet)");
-            self.build_empty_things_pane(self.pw as usize);
+        } else if self.item == PEOPLE || self.item == THINGS {
+            self.put(self.ltop, self.lx, if self.item == PEOPLE { "(no contacts)" } else { "(nothing yet)" }, DIM);
+            self.build_empty_pane(self.pw as usize);
         } else {
             self.build_info_pane(self.pw as usize);
         }
         self.draw_pane_lines();
+        self.draw_msg("[A] Open  [B] Month  [L/R] Day  [Start] Today  [Menu] Settings", "");
     }
 
-    fn draw_day(&mut self) {
-        self.t.at(TITLE_ROW, TITLE_COL).s(TITLE_1);
-        self.t.at(TITLE_ROW + 1, TITLE_COL).s(TITLE_2);
-        self.draw_items();
-        self.draw_list();
+    fn day_key(&mut self, k: Key) {
+        let n = self.list_count();
+        match k {
+            Key::Left => self.item = self.item.saturating_sub(1),
+            Key::Right => self.item = (self.item + 1).min(2),
+            Key::Down => if self.lsel[self.item] + 1 < n { self.lsel[self.item] += 1 },
+            Key::Up => self.lsel[self.item] = self.lsel[self.item].saturating_sub(1),
+            Key::Enter if n > 0 && self.item == THINGS => {
+                let i = self.lsel[THINGS];
+                match self.things[i].kind {
+                    ThingKind::Picture => self.picture_open(i),
+                    kind => self.reader_open(i, kind == ThingKind::Book),
+                }
+            }
+            Key::Enter if n > 0 => self.msg = format!("{}: full view not built yet", self.people[self.lsel[self.item]].name),
+            Key::Enter => self.msg = format!("{}: not built yet", ITEMS[self.item]),
+            Key::Back => self.view = View::Month,
+            k => self.day_step(k),
+        }
+    }
+
+    /// L1/R1 move a day on the home and month screens (L2/R2 are kept for the public/private switch).
+    fn day_step(&mut self, k: Key) {
+        match k { Key::PgUp => self.selday -= 1, Key::PgDn => self.selday += 1, _ => {} }
     }
 
     // ---------- month view ----------
-    fn hline(&mut self, row: i64, gl: i64, seg: &str, l: &str, m: &str, r: &str) {
-        let mut s = String::from(l);
+    fn hline(&mut self, row: i64, gl: i64, cw: i64, l: &str, m: &str, r: &str) {
+        let mut x = gl;
+        self.put(row, x, l, 0);
+        x += 1;
         for k in 0..7 {
-            s += seg;
-            if k < 6 { s += m; }
+            self.s.fill(row, x, "─", cw, 0);
+            x += cw;
+            self.put(row, x, if k < 6 { m } else { r }, 0);
+            x += 1;
         }
-        s += r;
-        self.t.at(row, gl).s(&s);
+    }
+
+    /// Text in block letters two rows tall at (y, x), or only measured when draw is false.
+    fn block_text(&mut self, y: i64, x: i64, text: &str, draw: bool) -> i64 {
+        let mut w = 0;
+        for c in text.chars() {
+            let Some(g) = BLOCKS.iter().find(|g| g.starts_with(c)) else { continue };
+            let rows: Vec<&[u8]> = g[1..].split('|').map(str::as_bytes).collect();
+            let gw = rows[0].len() as i64;
+            for k in 0..gw as usize {
+                for half in 0..2 {
+                    if !draw { break; }
+                    let (top, bot) = (rows[half * 2][k] == b'#', rows[half * 2 + 1][k] == b'#');
+                    let ch = match (top, bot) { (true, true) => "█", (true, false) => "▀", (false, true) => "▄", _ => " " };
+                    self.put(y + half as i64, x + w + k as i64, ch, 0);
+                }
+            }
+            w += gw + 1;
+        }
+        (w - 1).max(0)
     }
 
     fn draw_month(&mut self) {
+        self.draw_frame();
         self.update_today();
         let (y, m, d) = civil_from_days(self.selday);
         let off = weekday_mon0(days_from_civil(y, m, 1));
         let mlen = month_len(y, m);
         let weeks = (off + mlen + 6) / 7;
-        let cw = ((self.w - 16) / 7).min(16).max(3);
-        let ch = ((self.h - 8) / 6 - 1).max(1); // sized for 6 weeks so it never jumps
-        let gw = 7 * cw + 8;
-        let gl = ((self.w - gw) / 2).max(1);
-        let top = 5;
-        let seg = "─".repeat(cw as usize);
-
-        self.t.at(3, gl).bold(&format!("{} {}", MONTHS[(m - 1) as usize], y));
+        let cw = ((self.w - 16) / 7).clamp(3, 16);
+        let ch = ((self.h - 9) / 6 - 1).max(1); // sized for 6 weeks so it never jumps
+        let gl = ((self.w - (7 * cw + 8)) / 2).max(1);
+        let top = 6; // heading on rows 3-4, weekday names on row 5
+        let t = format!("{} {}", MONTHS[(m - 1) as usize], y);
+        if self.block_text(3, gl, &t, false) <= self.w - 2 - gl { self.block_text(3, gl, &t, true); } else { self.put(3, gl, &t, BOLD); }
         for (i, name) in DAYNAMES.iter().enumerate() {
-            let name = if cw < 10 { &name[..3] } else { name };
-            self.t.at(4, gl + i as i64 * (cw + 1) + 2).s(name);
+            self.put(5, gl + i as i64 * (cw + 1) + 2, if cw < 10 { &name[..3] } else { name }, 0);
         }
         for j in 0..weeks {
-            let row = top + j * (ch + 1);
-            if j == 0 { self.hline(row, gl, &seg, "┌", "┬", "┐"); } else { self.hline(row, gl, &seg, "├", "┼", "┤"); }
+            let ry = top + j * (ch + 1);
+            if j == 0 { self.hline(ry, gl, cw, "┌", "┬", "┐"); } else { self.hline(ry, gl, cw, "├", "┼", "┤"); }
             for r in 0..ch {
-                let mut s = String::from("│");
+                let (mut x, yy) = (gl, ry + 1 + r);
+                self.put(yy, x, "│", 0);
+                x += 1;
                 for c in 0..7 {
                     let dnum = j * 7 + c - off + 1;
                     if r == 0 && dnum >= 1 && dnum <= mlen {
-                        let mut num = dnum.to_string();
-                        let pad = (cw - 1 - num.len() as i64).max(0);
-                        if self.selday - (d - 1) + (dnum - 1) == self.today { num = format!("\x1b[4m{}\x1b[24m", num); }
-                        s += " ";
-                        s += &num;
-                        s += &" ".repeat(pad as usize);
-                    } else {
-                        s += &" ".repeat(cw as usize);
+                        let today = self.selday - (d - 1) + (dnum - 1) == self.today;
+                        self.put(yy, x + 1, &dnum.to_string(), if today { UNDER } else { 0 });
                     }
-                    s += "│";
+                    x += cw;
+                    self.put(yy, x, "│", 0);
+                    x += 1;
                 }
-                self.t.at(row + 1 + r, gl).s(&s);
             }
         }
-        self.hline(top + weeks * (ch + 1), gl, &seg, "└", "┴", "┘");
-
-        // Heavy border around the selected day.
-        let sel_idx = off + d - 1;
-        let x0 = gl + (sel_idx % 7) * (cw + 1);
-        let x1 = x0 + cw + 1;
-        let y0 = top + (sel_idx / 7) * (ch + 1);
-        let y1 = y0 + ch + 1;
-        let heavy = "━".repeat(cw as usize);
-        self.t.at(y0, x0).s("┏").s(&heavy).s("┓");
-        for yy in (y0 + 1)..y1 {
-            self.t.at(yy, x0).s("┃");
-            self.t.at(yy, x1).s("┃");
-        }
-        self.t.at(y1, x0).s("┗").s(&heavy).s("┛");
-        self.t.at(y0 + 1, x0 + 2).bold(&d.to_string());
+        self.hline(top + weeks * (ch + 1), gl, cw, "└", "┴", "┘");
+        // heavy border around the selected day
+        let sel = off + d - 1;
+        let (x0, y0) = (gl + (sel % 7) * (cw + 1), top + (sel / 7) * (ch + 1));
+        let (x1, y1) = (x0 + cw + 1, y0 + ch + 1);
+        self.put(y0, x0, "┏", 0); self.s.fill(y0, x0 + 1, "━", cw, 0); self.put(y0, x1, "┓", 0);
+        for yy in y0 + 1..y1 { self.put(yy, x0, "┃", 0); self.put(yy, x1, "┃", 0); }
+        self.put(y1, x0, "┗", 0); self.s.fill(y1, x0 + 1, "━", cw, 0); self.put(y1, x1, "┛", 0);
+        self.put(y0 + 1, x0 + 2, &d.to_string(), BOLD); // keep the selected number bold
+        self.draw_msg("[A] Open day  [←→] Day  [↑↓] Week  [B] Year", "");
     }
 
-    // ---------- frame and screens ----------
-    fn draw_msg(&mut self) {
-        let n = self.w - 6;
-        self.t.at(self.h - 2, 3).spaces(n);
-        self.t.at(self.h - 2, 3);
-        // Button legends for this screen (Select hides them); the right side shows where you are.
-        let (hint, right) = if !self.msg.is_empty() {
-            (self.msg.clone(), String::new())
-        } else if !self.help {
-            (String::new(), String::new())
-        } else {
-            match self.view {
-                View::Day => ("[A] Open  [B] Month  [L/R] Day  [Start] Today".into(), String::new()),
-                View::Month => ("[A] Open day  [←→] Day  [↑↓] Week  [B] Year".into(), String::new()),
-                View::Reader => ("[A]/[X] Focus  [Y] Contents  [L/R] Page  [B] Back".into(), self.reader_status()),
-                View::Contents => ("[A] Go  [B] Back".into(), String::new()),
-                View::Focus => ("[A] Play/Pause  [↑↓] Speed  [←→] Paragraph  [B] Back".into(), self.focus_status()),
-                View::Picture => (String::new(), String::new()),
+    fn month_key(&mut self, k: Key) {
+        match k {
+            Key::Left => self.selday -= 1,
+            Key::Right => self.selday += 1,
+            Key::Up => self.selday -= 7,
+            Key::Down => self.selday += 7,
+            Key::Enter => self.view = View::Day,
+            Key::Back => self.msg = "Year view: not built yet".into(),
+            k => self.day_step(k),
+        }
+    }
+
+    // ---------- settings (the Menu button) ----------
+    // Text size is foot's font size, so it only works on the kiosk display: the choice is saved in
+    // $SANT_ROOT/.sant_os/settings, and Sant OS restarts in a new foot window with that size.
+    fn settings_path(&self) -> Option<PathBuf> { self.root_dir.as_ref().map(|r| r.join(".sant_os").join("settings")) }
+
+    fn settings_open(&mut self) {
+        self.size_cur = 0;
+        if let Some(text) = self.settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            for line in text.lines() {
+                if let Some(v) = line.strip_prefix("text_size=") {
+                    if let Some(i) = SIZES.iter().position(|s| v.starts_with(s)) { self.size_cur = i; }
+                }
             }
-        };
-        let rw = nchars(&right) as i64;
-        let hint = clip(&hint, (n - if rw > 0 { rw + 2 } else { 0 }).max(2) as usize);
-        self.t.dim(&hint);
-        if rw > 0 { self.t.at(self.h - 2, self.w - 3 - rw).dim(&right); }
-    }
-
-    fn clear_body(&mut self) {
-        for y in 3..=(self.h - 3) { self.clear_row(y); }
-    }
-
-    fn draw_body(&mut self) {
-        match self.view {
-            View::Day => self.draw_day(),
-            View::Month => self.draw_month(),
-            View::Reader => self.draw_reader(),
-            View::Contents => self.draw_contents(),
-            View::Focus => self.draw_focus(),
-            View::Picture => {}
         }
+        self.size_sel = self.size_cur;
+        self.view = View::Settings;
     }
 
-    fn draw_top(&mut self) {
-        if matches!(self.view, View::Day | View::Month) { self.draw_header(); } else { self.draw_book_header(); }
+    fn draw_settings(&mut self) {
+        self.draw_frame();
+        self.put(3, 3, "Settings", BOLD);
+        self.put(5, 4, "Text size", 0);
+        self.put(5, 16, &format!(" ◄ {} ► ", SIZES[self.size_sel]), REV | BOLD);
+        self.put(6, 16, SIZE_NOTE[self.size_sel], DIM);
+        self.draw_msg("[←→] Change  [A] Apply  [B] Back", "");
     }
 
-    fn draw_all(&mut self) {
-        self.redraw = false;
-        self.full = false;
-        let (h, w) = Term::size();
-        self.h = h as i64;
-        self.w = w as i64;
-        self.y0 = (self.h * 3 / 10).max(5);
-        self.compute_layout();
-        self.t.s("\x1b[0m\x1b[2J");
-        let (w, h) = (self.w, self.h);
-        self.t.at(0, 0).s("┌").rep("─", w - 2).s("┐");
-        for y in 1..h - 1 {
-            self.t.at(y, 0).s("│");
-            self.t.at(y, w - 1).s("│");
+    fn settings_key(&mut self, k: Key) {
+        match k {
+            Key::Left => self.size_sel = self.size_sel.saturating_sub(1),
+            Key::Right => self.size_sel = (self.size_sel + 1).min(2),
+            Key::Back | Key::Menu => self.view = View::Day,
+            Key::Enter => {
+                if std::env::var("SANT_SESSION").map_or(true, |s| s != "kiosk") {
+                    self.msg = "Text size only changes on the kiosk display.".into();
+                    return;
+                }
+                if self.size_sel == self.size_cur { self.view = View::Day; return; }
+                let dir = self.root_dir.clone().unwrap_or_else(|| ".".into()).join(".sant_os");
+                let _ = std::fs::create_dir_all(&dir);
+                let saved = self.settings_path().map_or(false, |p| std::fs::write(p, format!("text_size={}\n", SIZES[self.size_sel])).is_ok());
+                let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into());
+                let _ = std::fs::write(PathBuf::from(rt).join("sant_os-restart"), "");
+                if !saved { self.msg = "Could not save the setting.".into(); return; }
+                self.quit = true; // leave; the session starts Sant OS again
+            }
+            _ => {}
         }
-        self.t.at(h - 1, 0).s("└").rep("─", w - 2).s("┘");
-        let stamp = format!(" v{} ", VERSION);
-        self.t.at(h - 1, w - 2 - stamp.len() as i64).s(&stamp); // version stamp, ending where Bash's did
-        self.t.at(2, 3).rep("─", w - 6); // rule under the header
-        if let Some(r) = self.reader.as_mut() { r.wrap_w = 0; } // re-wrap for the new size
-        self.draw_top();
-        self.draw_body();
-        self.draw_msg();
     }
 
     // ---------- the reader ----------
-    fn text_geom(&self) -> (i64, usize, i64, i64) {
-        let tw = (self.w - 8).clamp(10, 72);
-        let tx = (self.w - tw) / 2;
-        (tx, tw as usize, 3, self.h - 4) // left, width, first row, last row
-    }
+    fn rows(&self) -> usize { (self.h - 7).max(1) as usize }
+    fn text_width(&self) -> usize { (self.w - 8).clamp(10, 72) as usize }
 
-    fn text_rows(&self) -> usize {
-        let (_, _, a, b) = self.text_geom();
-        (b - a + 1).max(1) as usize
-    }
-
-    /// Wrap the current chapter for the screen width (only when the chapter or width changed).
-    fn layout_chapter(&mut self) {
-        let (_, tw, _, _) = self.text_geom();
-        let Some(r) = self.reader.as_mut() else { return };
-        if r.wrap_w == tw && !r.lines.is_empty() { return; }
-        r.wrap_w = tw;
-        r.lines.clear();
-        r.para_line.clear();
-        for (pi, p) in r.doc.chapters[r.chapter].paras.iter().enumerate() {
-            if pi > 0 { r.lines.push(Line { text: String::new(), para: pi, heading: false }); }
-            r.para_line.push(r.lines.len());
-            for l in wrap(&p.text, tw) {
-                r.lines.push(Line { text: l, para: pi, heading: p.heading });
-            }
-        }
-        if r.lines.is_empty() { r.lines.push(Line { text: String::new(), para: 0, heading: false }); r.para_line.push(0); }
-    }
-
-    fn set_chapter(&mut self, ch: usize) {
-        if let Some(r) = self.reader.as_mut() {
-            r.chapter = ch;
-            r.lines.clear();
-            r.wrap_w = 0;
-            r.top = 0;
-        }
-        self.layout_chapter();
-    }
-
-    fn goto_para(&mut self, para: usize) {
-        self.layout_chapter();
-        if let Some(r) = self.reader.as_mut() {
-            let p = para.min(r.para_line.len().saturating_sub(1));
-            r.top = r.para_line.get(p).copied().unwrap_or(0);
-        }
-    }
-
-    /// The paragraph at the top of the screen (a blank separator line counts as the next paragraph).
-    fn top_para(&self) -> usize {
-        self.reader.as_ref().and_then(|r| r.lines.get(r.top).map(|l| l.para)).unwrap_or(0)
-    }
-
-    fn save_place(&mut self) {
-        let para = match self.view { View::Focus => self.reader.as_ref().map_or(0, |r| r.fpara), _ => self.top_para() };
-        if let Some(r) = &self.reader {
-            let p = Place { chapter: r.chapter, para, wpm: r.wpm };
-            let path = r.path.clone();
-            self.places.set(&path, p);
-        }
-    }
-
-    fn open_doc(&mut self, path: PathBuf, book: bool) -> bool {
-        let Some(doc) = (if book { doc::load_epub(&path) } else { doc::load_note(&path) }) else { return false };
-        if doc.chapters.iter().all(|c| c.paras.is_empty()) && book { return false; }
-        let total_words = doc.chapters.iter().flat_map(|c| c.paras.iter()).map(|p| p.text.split(' ').count()).sum();
-        let place = self.places.get(&path);
-        let mut start = place.map_or(0, |p| p.chapter).min(doc.chapters.len() - 1);
-        if place.is_none() {
-            // start at the first part with text
-            start = doc.chapters.iter().position(|c| !c.paras.is_empty()).unwrap_or(0);
-        }
-        self.reader = Some(Reader {
-            path, doc, chapter: start, top: 0, lines: Vec::new(), wrap_w: 0, para_line: Vec::new(), total_words,
-            wpm: place.map_or(300, |p| p.wpm.clamp(50, 1500)), fpara: 0, fword: 0, playing: false,
-            next_tick: Instant::now(), csel: 0,
-        });
-        self.set_chapter(start);
-        self.goto_para(place.map_or(0, |p| p.para));
-        self.view = View::Reader;
-        true
-    }
-
-    fn words_before(&self, ch: usize, para: usize, word: usize) -> usize {
-        let Some(r) = &self.reader else { return 0 };
-        let mut n = 0;
-        for (ci, c) in r.doc.chapters.iter().enumerate().take(ch + 1) {
-            for (pi, p) in c.paras.iter().enumerate() {
-                if ci == ch && pi >= para { break; }
-                n += p.text.split(' ').count();
-            }
-        }
-        n + word
-    }
-
-    fn percent(&self, ch: usize, para: usize, word: usize) -> usize {
-        let total = self.reader.as_ref().map_or(1, |r| r.total_words.max(1));
-        self.words_before(ch, para, word) * 100 / total
-    }
-
-    fn reader_status(&self) -> String {
-        let Some(r) = &self.reader else { return String::new() };
-        let pct = self.percent(r.chapter, self.top_para(), 0);
-        if r.doc.chapters.len() > 1 { format!("part {}/{}  {}%", r.chapter + 1, r.doc.chapters.len(), pct) } else { format!("{}%", pct) }
-    }
-
-    fn draw_reader(&mut self) {
-        self.layout_chapter();
-        let (tx, _, a, b) = self.text_geom();
-        for y in 3..=(self.h - 3) { self.clear_row(y); }
-        let Some(r) = self.reader.take() else { return };
-        for (k, y) in (a..=b).enumerate() {
-            let Some(l) = r.lines.get(r.top + k) else { break };
-            self.t.at(y, tx);
-            if l.heading { self.t.bold(&l.text); } else { self.t.s(&l.text); }
-        }
-        self.reader = Some(r);
-    }
-
-    /// Move to the next (+1) or previous (-1) part that has text.
-    fn step_chapter(&mut self, dir: i64) -> bool {
-        let Some(r) = &self.reader else { return false };
-        let mut c = r.chapter as i64;
-        loop {
-            c += dir;
-            if c < 0 || c >= r.doc.chapters.len() as i64 { return false; }
-            if !r.doc.chapters[c as usize].paras.is_empty() { break; }
-        }
-        self.set_chapter(c as usize);
-        true
-    }
-
-    fn scroll(&mut self, delta: i64) {
-        let rows = self.text_rows() as i64;
-        let Some(r) = self.reader.as_mut() else { return };
-        let max_top = (r.lines.len() as i64 - rows).max(0);
-        let top = r.top as i64;
-        if delta > 0 && top >= max_top {
-            if self.step_chapter(1) { return; }
-        } else if delta < 0 && top == 0 {
-            if self.step_chapter(-1) {
-                let rows = self.text_rows() as i64;
-                if let Some(r) = self.reader.as_mut() { r.top = (r.lines.len() as i64 - rows).max(0) as usize; }
-            }
+    fn reader_open(&mut self, i: usize, book: bool) {
+        self.reader_close();
+        let path = self.things[i].path.clone();
+        let Some(doc) = (if book { doc::load_epub(&path) } else { doc::load_note(&path) }) else {
+            self.msg = if book { "This does not look like an EPUB book." } else { "Could not read the file." }.into();
             return;
+        };
+        let mut p = self.places.get(&path).unwrap_or(Place { chapter: 0, para: 0, wpm: 250 });
+        if p.chapter >= doc.chapters.len() { p.chapter = 0; p.para = 0; }
+        self.r = Some(Reader { path, doc, p, lines: Vec::new(), wrapped: None, top: 0, words: Vec::new(), words_ch: None,
+            wi: 0, playing: false, due: Instant::now(), fview: 0, page0: 0, csel: 0 });
+        self.seek_blk(p.para);
+        self.view = View::Reader;
+    }
+
+    fn reader_close(&mut self) {
+        if self.r.is_none() { return; }
+        self.save();
+        self.r = None;
+    }
+
+    /// Wrap the current part: each paragraph, then one blank line (none after the last).
+    fn wrap_part(&mut self) {
+        let tw = self.text_width();
+        let Some(r) = self.r.as_mut() else { return };
+        if r.wrapped == Some((tw, r.p.chapter)) { return; }
+        r.lines.clear();
+        let paras = &r.doc.chapters[r.p.chapter].paras;
+        for (b, para) in paras.iter().enumerate() {
+            for l in wrap(&para.text, tw) { r.lines.push((l, b, para.heading)); }
+            if b + 1 < paras.len() { r.lines.push((String::new(), b, false)); }
         }
-        let Some(r) = self.reader.as_mut() else { return };
-        r.top = (top + delta).clamp(0, max_top) as usize;
+        r.wrapped = Some((tw, r.p.chapter));
+    }
+
+    fn max_top(&self) -> usize { self.r.as_ref().map_or(0, |r| r.lines.len().saturating_sub(self.rows())) }
+
+    fn seek_blk(&mut self, blk: usize) {
+        self.wrap_part();
+        let mt = self.max_top();
+        if let Some(r) = self.r.as_mut() {
+            r.top = r.lines.iter().position(|l| l.1 >= blk).unwrap_or(0).min(mt);
+        }
+    }
+
+    fn top_blk(&self) -> usize { self.r.as_ref().and_then(|r| r.lines.get(r.top).or(r.lines.last()).map(|l| l.1)).unwrap_or(0) }
+
+    fn save(&mut self) {
+        let blk = self.top_blk();
+        let Some(r) = self.r.as_mut() else { return };
+        if r.lines.is_empty() { return; }
+        r.p.para = blk;
+        let (path, p) = (r.path.clone(), r.p);
+        self.places.set(&path, p);
+    }
+
+    fn part_title(&self, i: usize) -> String {
+        let r = self.r.as_ref().unwrap();
+        r.doc.chapters[i].title.clone().unwrap_or_else(|| format!("Part {}", i + 1))
+    }
+
+    fn go_part(&mut self, ch: usize, blk: usize, at_end: bool) {
+        self.save();
+        if let Some(r) = self.r.as_mut() { r.p.chapter = ch; r.wrapped = None; }
+        self.seek_blk(blk);
+        if at_end { let mt = self.max_top(); if let Some(r) = self.r.as_mut() { r.top = mt; } }
+        self.save();
+    }
+
+    fn draw_top(&mut self, right: &str) {
+        let rw = dwidth(right) as i64;
+        let t = clip(&self.r.as_ref().unwrap().doc.title, (self.w - 8 - rw - 2).max(2) as usize);
+        self.put(3, 3, &t, BOLD);
+        if !right.is_empty() { self.put(3, self.w - 3 - rw, right, DIM); }
+    }
+
+    fn reader_draw(&mut self) {
+        if self.r.is_none() { self.view = View::Day; return; }
+        self.draw_frame();
+        match self.view {
+            View::Focus => return self.draw_focus(),
+            View::Contents => return self.draw_contents(),
+            _ => {}
+        }
+        if self.r.as_ref().unwrap().wrapped.map(|w| w.0) != Some(self.text_width()) { let b = self.top_blk(); self.seek_blk(b); } // the screen changed size
+        let r = self.r.as_ref().unwrap();
+        let nch = r.doc.chapters.len();
+        let right = if nch > 1 { clip(&self.part_title(r.p.chapter), (self.w / 3).max(2) as usize) } else { String::new() };
+        self.draw_top(&right);
+        let x = (self.w - self.text_width() as i64) / 2;
+        let rows = self.rows();
+        let r = self.r.take().unwrap();
+        for (k, (text, _, bold)) in r.lines.iter().skip(r.top).take(rows).enumerate() {
+            self.put(5 + k as i64, x, text, if *bold { BOLD } else { 0 });
+        }
+        let frac = if r.lines.is_empty() { 1.0 } else { (r.top + rows) as f64 / r.lines.len() as f64 };
+        let done = ((r.p.chapter as f64 + frac) / nch as f64).min(1.0);
+        self.r = Some(r);
+        self.draw_msg("[A]/[X] Focus  [Y] Contents  [L/R] Page  [B] Back", &format!("{}%", (done * 100.0 + 0.5) as i64));
     }
 
     fn reader_key(&mut self, k: Key) {
-        let rows = self.text_rows() as i64;
-        match k {
-            Key::Down => self.scroll(1),
-            Key::Up => self.scroll(-1),
-            Key::Right | Key::PgDn => self.scroll(rows),
-            Key::Left | Key::PgUp => self.scroll(-rows),
-            Key::Char('y') | Key::Char('c') => self.open_contents(),
-            Key::Enter | Key::Char('x') | Key::Char('f') => self.open_focus(),
-            Key::Back => { self.save_place(); self.reader = None; self.view = View::Day; self.full = true; return; }
+        match self.view {
+            View::Focus => return self.focus_key(k),
+            View::Contents => return self.contents_key(k),
             _ => {}
         }
-        self.save_place();
+        let (rows, mt) = (self.rows(), self.max_top());
+        let r = self.r.as_mut().unwrap();
+        let (ch, nch) = (r.p.chapter, r.doc.chapters.len());
+        match k {
+            Key::Down if r.top < mt => r.top += 1,
+            Key::Down if ch + 1 < nch => self.go_part(ch + 1, 0, false),
+            Key::Up if r.top > 0 => r.top -= 1,
+            Key::Up if ch > 0 => self.go_part(ch - 1, 0, true),
+            Key::Right | Key::PgDn if r.top < mt => r.top = (r.top + rows - 1).min(mt),
+            Key::Right | Key::PgDn if ch + 1 < nch => self.go_part(ch + 1, 0, false),
+            Key::Left | Key::PgUp if r.top > 0 => r.top = r.top.saturating_sub(rows - 1),
+            Key::Left | Key::PgUp if ch > 0 => self.go_part(ch - 1, 0, true),
+            Key::Enter | Key::X => self.focus_start(),
+            Key::Y => self.contents_open(),
+            Key::Back => { self.reader_close(); self.view = View::Day; }
+            _ => {}
+        }
     }
 
     // ---------- contents ----------
-    fn open_contents(&mut self) {
-        let Some(r) = self.reader.as_mut() else { return };
-        if r.doc.toc.is_empty() { self.msg = "No contents in this file".into(); return; }
-        r.csel = r.doc.toc.iter().rposition(|e| e.chapter <= r.chapter).unwrap_or(0);
+    fn toc_count(&self) -> usize {
+        let r = self.r.as_ref().unwrap();
+        if r.doc.toc.is_empty() { r.doc.chapters.len() } else { r.doc.toc.len() }
+    }
+
+    fn contents_open(&mut self) {
+        let blk = self.top_blk();
+        let r = self.r.as_mut().unwrap();
+        r.csel = if r.doc.toc.is_empty() { r.p.chapter } else {
+            let ch = r.p.chapter;
+            r.doc.toc.iter().rposition(|e| e.chapter < ch || (e.chapter == ch && e.blk <= blk)).unwrap_or(0)
+        };
         self.view = View::Contents;
     }
 
     fn draw_contents(&mut self) {
-        for y in 3..=(self.h - 3) { self.clear_row(y); }
-        let (tx, tw, a, b) = self.text_geom();
-        let rows = (b - a + 1) as usize;
-        let Some(r) = self.reader.take() else { return };
-        let n = r.doc.toc.len();
-        let first = if r.csel >= rows / 2 { (r.csel - rows / 2).min(n.saturating_sub(rows)) } else { 0 };
-        for k in 0..rows {
-            let i = first + k;
-            let Some(e) = r.doc.toc.get(i) else { break };
-            let ind = (e.depth * 2).min(tw / 2);
-            let label = if e.label.is_empty() { format!("Part {}", e.chapter + 1) } else { e.label.clone() };
-            let label = clip(&label, tw.saturating_sub(ind + 2));
-            self.t.at(a + k as i64, tx + ind as i64);
-            if i == r.csel { self.t.s("\x1b[7;1m ").s(&label).s(" \x1b[27;22m"); } else if e.chapter == r.chapter { self.t.s(" ").bold(&label); } else { self.t.s(" ").s(&label); }
+        self.draw_top("contents");
+        let n = self.toc_count() as i64;
+        let rows = self.rows() as i64 + 1;
+        let csel = self.r.as_ref().unwrap().csel as i64;
+        let first = (csel - rows / 2).min(n - rows).max(0);
+        for k in 0..rows.min(n - first) {
+            let i = (first + k) as usize;
+            let (depth, title) = {
+                let r = self.r.as_ref().unwrap();
+                if r.doc.toc.is_empty() { (0, self.part_title(i)) } else { (r.doc.toc[i].depth.min(4) as i64, r.doc.toc[i].label.clone()) }
+            };
+            let c = clip(&title, (self.w - 10 - depth * 2).max(2) as usize);
+            self.put(5 + k, 4 + depth * 2, &format!(" {} ", c), if i as i64 == csel { REV | BOLD } else { 0 });
         }
-        if first > 0 { self.t.at(a, tx - 3).dim("▲"); }
-        if first + rows < n { self.t.at(b, tx - 3).dim("▼"); }
-        self.reader = Some(r);
+        self.draw_msg("[A] Go  [B] Back", "");
     }
 
     fn contents_key(&mut self, k: Key) {
-        let rows = self.text_rows();
-        let Some(r) = self.reader.as_mut() else { return };
-        let n = r.doc.toc.len();
+        let (n, rows) = (self.toc_count(), self.rows());
+        let r = self.r.as_mut().unwrap();
         match k {
-            Key::Down => if r.csel + 1 < n { r.csel += 1 },
             Key::Up => r.csel = r.csel.saturating_sub(1),
-            Key::Right | Key::PgDn => r.csel = (r.csel + rows).min(n.saturating_sub(1)),
-            Key::Left | Key::PgUp => r.csel = r.csel.saturating_sub(rows),
+            Key::Down => if r.csel + 1 < n { r.csel += 1 },
+            Key::PgUp => r.csel = r.csel.saturating_sub(rows),
+            Key::PgDn => r.csel = (r.csel + rows).min(n - 1),
             Key::Enter => {
-                let ch = r.doc.toc[r.csel].chapter;
-                self.set_chapter(ch);
+                let (ch, blk) = if r.doc.toc.is_empty() { (r.csel, 0) } else { (r.doc.toc[r.csel].chapter, r.doc.toc[r.csel].blk) };
+                self.go_part(ch, blk, false);
                 self.view = View::Reader;
-                self.save_place();
             }
-            Key::Back | Key::Char('c') | Key::Char('y') => self.view = View::Reader,
+            Key::Back | Key::Y => self.view = View::Reader,
             _ => {}
         }
     }
 
-    // ---------- focus mode: one word at a time ----------
-    fn open_focus(&mut self) {
-        let para = self.top_para();
-        let Some(r) = self.reader.as_mut() else { return };
-        r.fpara = para;
-        r.fword = 0;
-        r.playing = false;
+    // ---------- focus mode: one word at a time (after fltrdr) ----------
+    fn load_words(&mut self) {
+        let r = self.r.as_mut().unwrap();
+        r.words.clear();
+        for (b, p) in r.doc.chapters[r.p.chapter].paras.iter().enumerate() {
+            r.words.extend(p.text.split(' ').filter(|w| !w.is_empty()).map(|w| Word { w: w.to_string(), blk: b }));
+        }
+        r.words_ch = Some(r.p.chapter);
+    }
+
+    fn focus_start(&mut self) {
+        if self.r.as_ref().unwrap().words_ch != Some(self.r.as_ref().unwrap().p.chapter) { self.load_words(); }
+        let blk = self.top_blk();
+        let r = self.r.as_mut().unwrap();
+        r.wi = r.words.iter().position(|w| w.blk >= blk).unwrap_or(0);
+        r.playing = true;
+        r.due = Instant::now() + Duration::from_millis(600); // a moment to find the word first
         self.view = View::Focus;
     }
 
-    fn focus_word(&self) -> Option<&str> {
-        let r = self.reader.as_ref()?;
-        let p = r.doc.chapters[r.chapter].paras.get(r.fpara)?;
-        p.text.split(' ').nth(r.fword)
+    fn focus_leave(&mut self) {
+        let r = self.r.as_mut().unwrap();
+        r.playing = false;
+        let blk = r.words.get(r.wi).map(|w| w.blk);
+        if let Some(b) = blk { self.seek_blk(b); }
+        self.save();
+        self.view = View::Reader;
     }
 
-    /// Advance one word (dir 1) or go back one (dir -1), across paragraphs and parts.
-    fn focus_step(&mut self, dir: i64) -> bool {
-        let Some(r) = self.reader.as_mut() else { return false };
-        let nwords = |r: &Reader, p: usize| r.doc.chapters[r.chapter].paras.get(p).map_or(0, |p| p.text.split(' ').count());
-        if dir > 0 {
-            if r.fword + 1 < nwords(r, r.fpara) { r.fword += 1; return true; }
-            if r.fpara + 1 < r.doc.chapters[r.chapter].paras.len() { r.fpara += 1; r.fword = 0; return true; }
-            if self.step_chapter(1) {
-                if let Some(r) = self.reader.as_mut() { r.fpara = 0; r.fword = 0; }
-                return true;
-            }
-            false
-        } else {
-            if r.fword > 0 { r.fword -= 1; return true; }
-            if r.fpara > 0 { r.fpara -= 1; r.fword = nwords(r, r.fpara).saturating_sub(1); return true; }
-            if self.step_chapter(-1) {
-                if let Some(r) = self.reader.as_mut() {
-                    r.fpara = r.doc.chapters[r.chapter].paras.len().saturating_sub(1);
-                    r.fword = nwords(r, r.fpara).saturating_sub(1);
-                }
-                return true;
-            }
-            false
+    fn word_ms(&self, w: &str, last_in_par: bool) -> u64 {
+        let wpm = self.r.as_ref().map_or(250, |r| if r.p.wpm > 0 { r.p.wpm } else { 250 }) as u64;
+        let mut ms = 60000 / wpm;
+        let core = w.trim_end_matches(['"', '\'', ')', ']', '}', '”', '’']);
+        let last = core.chars().last().unwrap_or(' ');
+        if last_in_par { ms = ms * 5 / 2; }
+        else if matches!(last, '.' | '!' | '?') { ms *= 2; }
+        else if matches!(last, ',' | ';' | ':') || ('\u{2500}'..='\u{253f}').contains(&last) || matches!(last, '—' | '–') { ms = ms * 3 / 2; }
+        if nchars(w) > 8 { ms = ms * 5 / 4; }
+        ms
+    }
+
+    fn focus_step(&mut self) {
+        let r = self.r.as_mut().unwrap();
+        if r.wi + 1 < r.words.len() { r.wi += 1; return; }
+        if r.p.chapter + 1 < r.doc.chapters.len() {
+            r.p.chapter += 1;
+            self.load_words();
+            let r = self.r.as_mut().unwrap();
+            r.wi = 0;
+            if r.words.is_empty() { r.playing = false; }
+            return;
+        }
+        r.playing = false;
+        self.msg = "The end.".into();
+    }
+
+    fn reader_due(&self) -> Option<Duration> {
+        let r = self.r.as_ref()?;
+        if self.view != View::Focus || !r.playing { return None; }
+        Some(r.due.saturating_duration_since(Instant::now()))
+    }
+
+    fn reader_tick(&mut self) {
+        let Some(r) = self.r.as_ref() else { return };
+        if self.view != View::Focus || !r.playing || r.words.is_empty() || Instant::now() < r.due { return; }
+        self.focus_step();
+        let r = self.r.as_ref().unwrap();
+        if let Some(w) = r.words.get(r.wi) {
+            let last = r.words.get(r.wi + 1).map_or(true, |n| n.blk != w.blk);
+            let ms = self.word_ms(&w.w.clone(), last);
+            self.r.as_mut().unwrap().due = Instant::now() + Duration::from_millis(ms);
         }
     }
 
-    /// How long the current word stays: longer after punctuation, long words and paragraph ends.
-    fn word_delay(&self) -> Duration {
-        let Some(r) = &self.reader else { return Duration::from_secs(1) };
-        let base = 60_000.0 / r.wpm.max(1) as f32;
-        let w = self.focus_word().unwrap_or("");
-        let mut k = 1.0;
-        let last_word = r.doc.chapters[r.chapter].paras.get(r.fpara).map_or(true, |p| p.text.split(' ').count() == r.fword + 1);
-        if w.ends_with(['.', '!', '?', '…']) || last_word { k = 2.0 }
-        else if w.ends_with([',', ';', ':', '—', ')']) { k = 1.5 }
-        if nchars(w) > 8 { k *= 1.3; }
-        Duration::from_millis((base * k) as u64)
+    fn ends_sentence(w: &str) -> bool {
+        w.trim_end_matches(['"', '\'', ')', ']', '}']).trim_end_matches(['”', '’']).ends_with(['.', '!', '?'])
     }
 
-    fn focus_status(&self) -> String {
-        let Some(r) = &self.reader else { return String::new() };
-        format!("{} wpm  {}%{}", r.wpm, self.percent(r.chapter, r.fpara, r.fword), if r.playing { "" } else { "  paused" })
+    fn sentence_start(&self, mut i: usize) -> usize {
+        let wd = &self.r.as_ref().unwrap().words;
+        while i > 0 && wd[i - 1].blk == wd[i].blk && !Self::ends_sentence(&wd[i - 1].w) { i -= 1; }
+        i
+    }
+
+    /// Lay out words from..=to in rows y0..=y1, a blank line between paragraphs, the current word
+    /// reversed. Returns the last word that fit (from - 1 when none did).
+    fn lay_words(&mut self, from: usize, to: usize, y0: i64, y1: i64, x0: i64, tw: i64, others: u8) -> i64 {
+        let r = self.r.take().unwrap();
+        let (mut y, mut x, mut last) = (y0, 0i64, from as i64 - 1);
+        for i in from..=to.min(r.words.len().saturating_sub(1)) {
+            if i > from && r.words[i].blk != r.words[i - 1].blk { y += 2; x = 0; }
+            let w = dwidth(&r.words[i].w) as i64;
+            if x > 0 && x + 1 + w > tw { y += 1; x = 0; }
+            if y > y1 { break; }
+            if x > 0 { x += 1; }
+            self.put(y, x0 + x, &r.words[i].w, if i == r.wi { REV | BOLD } else { others });
+            x += w;
+            last = i as i64;
+        }
+        self.r = Some(r);
+        last
     }
 
     fn draw_focus(&mut self) {
-        for y in 3..=(self.h - 3) { self.clear_row(y); }
-        let cy = self.h / 2;
-        let cx = self.w / 2;
-        let half = 15.min(self.w / 2 - 3);
-        self.t.at(cy - 2, cx - half).dim(&format!("{}┬{}", "─".repeat(half as usize), "─".repeat(half as usize)));
-        self.t.at(cy + 2, cx - half).dim(&format!("{}┴{}", "─".repeat(half as usize), "─".repeat(half as usize)));
-        let word = self.focus_word().unwrap_or("").to_string();
-        let chars: Vec<char> = word.chars().collect();
-        // The focus letter: about a third of the way into the word, skipping leading punctuation.
-        let lead = chars.iter().take_while(|c| !c.is_alphanumeric()).count();
-        let core = chars.len() - lead - chars.iter().rev().take_while(|c| !c.is_alphanumeric()).count().min(chars.len() - lead);
-        let orp = lead + match core { 0 | 1 => 0, 2..=5 => 1, 6..=9 => 2, 10..=13 => 3, _ => 4 };
-        let orp = orp.min(chars.len().saturating_sub(1));
-        let start = (cx - orp as i64).max(1);
-        let maxw = (self.w - 1 - start).max(0) as usize;
-        self.t.at(cy, start);
-        let mut s = String::new();
-        for (i, c) in chars.iter().take(maxw).enumerate() {
-            if i == orp {
-                self.t.s(&s);
-                s.clear();
-                self.t.s("\x1b[1;4m").s(&c.to_string()).s("\x1b[22;24m");
-            } else {
-                s.push(*c);
+        let (ch, nch) = { let r = self.r.as_ref().unwrap(); (r.p.chapter, r.doc.chapters.len()) };
+        let right = format!("part {} of {}", ch + 1, nch);
+        self.draw_top(&right);
+        let ct = clip(&self.part_title(ch), (self.w - 6).max(2) as usize);
+        self.put(4, 3, &ct, DIM);
+        let tw = self.text_width() as i64;
+        let x0 = (self.w - tw) / 2;
+        let (nw, wi, fview) = { let r = self.r.as_ref().unwrap(); (r.words.len(), r.wi, r.fview) };
+        if fview == 2 && nw > 0 {
+            let r = self.r.as_mut().unwrap();
+            if r.wi < r.page0 || r.page0 >= nw { r.page0 = r.wi; }
+            let p0 = r.page0;
+            if self.lay_words(p0, nw - 1, 6, self.h - 4, x0, tw, 0) < wi as i64 { // the word ran off the page: turn it
+                let p0 = self.sentence_start(wi);
+                self.r.as_mut().unwrap().page0 = p0;
+                self.s.clear();
+                self.draw_frame();
+                self.draw_top(&right);
+                self.put(4, 3, &ct, DIM);
+                self.lay_words(p0, nw - 1, 6, self.h - 4, x0, tw, 0);
+            }
+        } else {
+            let mut cy = if fview == 1 { 5 + (self.h - 8) / 4 } else { self.h / 2 };
+            if cy - 2 < 5 { cy = 7; }
+            let px = self.w / 2 - 2;
+            self.s.fill(cy - 2, x0, "─", tw, DIM); self.put(cy - 2, px, "┬", DIM);
+            self.s.fill(cy + 2, x0, "─", tw, DIM); self.put(cy + 2, px, "┴", DIM);
+            if nw > 0 {
+                let w = self.r.as_ref().unwrap().words[wi].w.clone();
+                let cs: Vec<char> = w.chars().collect();
+                let letter = |c: &char| c.is_ascii_alphanumeric() || *c as u32 >= 0xc0;
+                let a = cs.iter().take_while(|c| !letter(c)).count();
+                let z = cs.len() - cs[a..].iter().rev().take_while(|c| !letter(c)).count();
+                let len = z - a;
+                let pv = if len == 0 { cs.len() / 2 } else { a + match len { 1 => 0, 2..=5 => 1, 6..=9 => 2, 10..=13 => 3, _ => 4 } };
+                for (i, c) in cs.iter().enumerate() {
+                    self.put(cy, px - pv as i64 + i as i64, &c.to_string(), if i == pv { BOLD | UNDER } else { 0 });
+                }
+                if fview == 1 { // the whole sentence the word is in
+                    let a = self.sentence_start(wi);
+                    let r = self.r.as_ref().unwrap();
+                    let mut z = wi;
+                    while z + 1 < nw && r.words[z + 1].blk == r.words[wi].blk && !Self::ends_sentence(&r.words[z].w) { z += 1; }
+                    self.lay_words(a, z, cy + 4, self.h - 4, x0, tw, DIM);
+                }
             }
         }
-        self.t.s(&s);
+        let r = self.r.as_ref().unwrap();
+        let right = format!("{}{} wpm  {}%", if r.playing { "" } else { "paused  " }, r.p.wpm, if nw > 0 { wi * 100 / nw } else { 0 });
+        self.draw_msg("[A] Play  [↑↓] Speed  [←→] Paragraph  [Y] View  [B] Back", &right);
     }
 
     fn focus_key(&mut self, k: Key) {
-        let Some(r) = self.reader.as_mut() else { return };
+        let soon = Instant::now() + Duration::from_millis(600);
+        let r = self.r.as_mut().unwrap();
+        let nw = r.words.len();
         match k {
-            Key::Up => r.wpm = (r.wpm + 25).min(1500),
-            Key::Down => r.wpm = r.wpm.saturating_sub(25).max(50),
-            Key::PgDn => { r.playing = false; self.focus_step(1); }
-            Key::PgUp => { r.playing = false; self.focus_step(-1); }
-            Key::Right => {
-                r.playing = false;
-                if r.fpara + 1 < r.doc.chapters[r.chapter].paras.len() { r.fpara += 1; r.fword = 0; }
-                else if self.step_chapter(1) { if let Some(r) = self.reader.as_mut() { r.fpara = 0; r.fword = 0; } }
+            Key::Enter => { r.playing = !r.playing; if r.playing { r.due = Instant::now() + Duration::from_millis(300); } }
+            Key::Up => if r.p.wpm < 1000 { r.p.wpm += 25 },
+            Key::Down => if r.p.wpm > 100 { r.p.wpm -= 25 },
+            Key::Left | Key::PgUp if nw > 0 => { // start of this paragraph, or the one before
+                let b = r.words[r.wi].blk;
+                let mut i = r.wi;
+                while i > 0 && r.words[i - 1].blk == b { i -= 1; }
+                if i == r.wi && i > 0 { let b = r.words[i - 1].blk; while i > 0 && r.words[i - 1].blk == b { i -= 1; } }
+                r.wi = i;
+                r.due = soon;
             }
-            Key::Left => { r.playing = false; if r.fword > 0 { r.fword = 0 } else if r.fpara > 0 { r.fpara -= 1; } }
-            Key::Enter => {
-                r.playing = !r.playing;
-                let d = self.word_delay();
-                if let Some(r) = self.reader.as_mut() { r.next_tick = Instant::now() + d; }
-                if self.reader.as_ref().map_or(false, |r| !r.playing) { self.save_place(); }
+            Key::Right | Key::PgDn if nw > 0 => {
+                let b = r.words[r.wi].blk;
+                let mut i = r.wi;
+                while i + 1 < nw && r.words[i].blk == b { i += 1; }
+                if r.words[i].blk != b { r.wi = i; }
+                r.due = soon;
             }
-            Key::Back | Key::Char('f') | Key::Char('x') => {
-                let para = r.fpara;
-                self.save_place();
-                self.view = View::Reader;
-                self.goto_para(para);
+            Key::Y => {
+                r.fview = (r.fview + 1) % 3;
+                let wi = r.wi;
+                let p0 = if nw > 0 { self.sentence_start(wi) } else { 0 };
+                self.r.as_mut().unwrap().page0 = p0;
             }
+            Key::Back | Key::X => self.focus_leave(),
             _ => {}
         }
     }
 
-    fn focus_tick(&mut self) {
-        let Some(r) = &self.reader else { return };
-        if !r.playing || Instant::now() < r.next_tick { return; }
-        if !self.focus_step(1) {
-            if let Some(r) = self.reader.as_mut() { r.playing = false; }
-            self.save_place();
-        }
-        let d = self.word_delay();
-        if let Some(r) = self.reader.as_mut() { r.next_tick += d; if r.next_tick < Instant::now() { r.next_tick = Instant::now() + d; } }
-        self.draw_focus();
-        self.draw_msg();
-        self.t.flush();
-    }
-
     // ---------- pictures ----------
-    fn picture_list(&self) -> Vec<usize> {
-        (0..self.things.len()).filter(|&i| self.things[i].kind == ThingKind::Picture).collect()
-    }
-
-    fn show_picture(&mut self, i: usize) -> bool {
+    /// Shows a picture: as sixel on terminals that draw them (the kiosk), else on the framebuffer.
+    fn image_show(&mut self, i: usize) -> Result<(), &'static str> {
         let path = self.things[i].path.clone();
-        let name = files::base_name(&path);
         let sixel = image::use_sixel();
         if !sixel && self.fb.is_none() { self.fb = image::Fb::open(); }
-        if !sixel && self.fb.is_none() { self.msg = "No framebuffer here, so pictures can't be shown".into(); return false; }
-        let Some(img) = image::decode(&path) else { self.msg = format!("Can't read the picture {}", name); return false; };
+        if !sixel && self.fb.is_none() { return Err("Pictures show on the handheld's own screen (no framebuffer here)."); }
+        let img = image::decode(&path).ok_or("This picture could not be read.")?;
         if sixel {
-            // Fit to the cell grid above the bottom row, centred on whole cells.
             let (cw, chh) = Term::cell_px();
             let (rows, cols) = Term::size();
             let fitted = image::fit(&img, cols * cw, (rows - 1) * chh);
             drop(img);
-            let (wc, hc) = ((fitted.w + cw - 1) / cw, (fitted.h + chh - 1) / chh);
-            self.t.s("\x1b[0m\x1b[2J").at(((rows - 1 - hc.min(rows - 1)) / 2) as i64, ((cols - wc.min(cols)) / 2) as i64);
+            let (wc, hc) = (fitted.w.div_ceil(cw), fitted.h.div_ceil(chh));
+            self.t.s("\x1b[0m\x1b[2J").at(((rows - 1).saturating_sub(hc) / 2) as i64, (cols.saturating_sub(wc) / 2) as i64);
             image::sixel(&fitted, &mut self.t.out);
-            self.t.at(rows as i64 - 1, 3).dim(&format!("{}   [←→] Next   [B] Back", name));
+            self.t.at(rows as i64 - 1, 3).dim(&format!("{}   [←→] Next   [B] Back", files::base_name(&path)));
             self.t.flush();
         } else {
             let fb = self.fb.as_mut().unwrap();
             let fitted = image::fit(&img, fb.w, fb.h);
-            drop(img);
-            if self.view != View::Picture { self.t.flush(); image::Fb::graphics(true); }
-            fb.show(&fitted);
+            if self.view != View::Picture { image::Fb::graphics(true); }
+            self.fb.as_mut().unwrap().show(&fitted);
         }
-        self.picture = i;
-        self.view = View::Picture;
-        true
+        Ok(())
+    }
+
+    fn image_hide(&mut self) {
+        if image::use_sixel() { self.t.s("\x1b[0m\x1b[2J"); } else { image::Fb::graphics(false); }
+        self.s.invalidate(); // the text must be drawn again
+    }
+
+    fn picture_open(&mut self, i: usize) {
+        match self.image_show(i) {
+            Ok(()) => { self.pic = i; self.view = View::Picture; }
+            Err(e) => { if self.view == View::Picture { self.image_hide(); } self.msg = e.into(); self.view = View::Day; }
+        }
     }
 
     fn picture_key(&mut self, k: Key) {
-        let list = self.picture_list();
-        let pos = list.iter().position(|&i| i == self.picture).unwrap_or(0);
-        match k {
-            Key::Right | Key::Down | Key::PgDn if pos + 1 < list.len() => { self.show_picture(list[pos + 1]); }
-            Key::Left | Key::Up | Key::PgUp if pos > 0 => { self.show_picture(list[pos - 1]); }
-            Key::Back | Key::Enter | Key::Char('q') => {
-                if !image::use_sixel() { image::Fb::graphics(false); }
-                self.view = View::Day;
-                self.lsel[THINGS] = self.picture;
-                self.full = true;
+        let step: i64 = match k { Key::Right | Key::Down | Key::PgDn => 1, Key::Left | Key::Up | Key::PgUp => -1, _ => 0 };
+        if step != 0 {
+            let mut i = self.pic as i64 + step;
+            while i >= 0 && (i as usize) < self.things.len() {
+                if self.things[i as usize].kind == ThingKind::Picture {
+                    if self.image_show(i as usize).is_ok() { self.pic = i as usize; self.lsel[THINGS] = i as usize; }
+                    break;
+                }
+                i += step;
             }
-            _ => {}
+            return;
         }
+        if matches!(k, Key::Back | Key::Enter) { self.image_hide(); self.view = View::Day; }
     }
 
-    // ---------- day and month keys (as the Bash version) ----------
-    fn day_key(&mut self, k: Key) {
-        let n = ITEMS.len();
-        match (self.view, k) {
-            (View::Day, Key::Left) => if self.item > 0 { self.item -= 1 },
-            (View::Day, Key::Right) => if self.item < n - 1 { self.item += 1 },
-            (View::Day, Key::Down) => if self.lsel[self.item] + 1 < self.list_count() { self.lsel[self.item] += 1 },
-            (View::Day, Key::Up) => if self.lsel[self.item] > 0 { self.lsel[self.item] -= 1 },
-            (View::Day, Key::Enter) => {
-                let c = self.list_count();
-                if c > 0 && self.item == THINGS {
-                    let i = self.lsel[THINGS].min(c - 1);
-                    let path = self.things[i].path.clone();
-                    match self.things[i].kind {
-                        ThingKind::Picture => { self.show_picture(i); }
-                        kind => if self.open_doc(path, kind == ThingKind::Book) { self.full = true; } else {
-                            self.msg = format!("Can't read {}", files::base_name(&self.things[i].path));
-                        },
-                    }
-                } else if c > 0 {
-                    let sel = self.lsel[self.item];
-                    self.msg = format!("{}: full view not built yet", self.people[sel].name);
-                } else {
-                    self.msg = format!("{}: not built yet", ITEMS[self.item]);
-                }
+    // ---------- the main loop ----------
+    fn draw(&mut self) {
+        if self.view == View::Picture { return; } // the picture owns the screen
+        self.s.resize(&mut self.t);
+        self.w = self.s.w;
+        self.h = self.s.h;
+        self.s.clear();
+        match self.view {
+            View::Day => self.draw_day(),
+            View::Month => self.draw_month(),
+            View::Settings => self.draw_settings(),
+            _ => self.reader_draw(),
+        }
+        self.s.flush(&mut self.t);
+    }
+
+    fn handle_key(&mut self, k: Key) {
+        if k == Key::Quit && self.view != View::Picture { self.quit = true; return; }
+        self.msg.clear();
+        match k {
+            Key::Select => self.help = !self.help,
+            Key::Menu if self.view != View::Settings && self.view != View::Picture => { self.reader_close(); self.settings_open(); }
+            Key::Home => { // home: today's day view, from anywhere
+                if self.view == View::Picture { self.image_hide(); }
+                self.reader_close();
+                self.view = View::Day;
+                self.update_today();
+                self.selday = self.today;
             }
-            (View::Day, Key::Back) => { self.view = View::Month; self.full = true; }
-            (View::Month, Key::Left) => self.selday -= 1,
-            (View::Month, Key::Right) => self.selday += 1,
-            (View::Month, Key::Up) => self.selday -= 7,
-            (View::Month, Key::Down) => self.selday += 7,
-            (View::Month, Key::Enter) => { self.view = View::Day; self.full = true; }
-            (View::Month, Key::Back) => self.msg = "Year view: not built yet".into(),
-            (_, Key::PgUp) => self.selday -= 1,
-            (_, Key::PgDn) => self.selday += 1,
-            (_, Key::Char('x')) => self.msg = "Options: not built yet".into(),
-            (_, Key::Char('y')) => self.msg = "New and edit: not built yet".into(),
-            _ => {}
+            _ => match self.view {
+                View::Day => self.day_key(k),
+                View::Month => self.month_key(k),
+                View::Picture => self.picture_key(if k == Key::Quit { Key::Back } else { k }),
+                View::Settings => self.settings_key(k),
+                _ => self.reader_key(k),
+            },
         }
     }
 
@@ -1037,68 +1055,18 @@ impl App {
         self.t.start();
         self.update_today();
         self.selday = self.today;
-        self.draw_all();
-        self.t.flush();
-        loop {
-            if QUIT.load(Ordering::Relaxed) { break; }
-            if RESIZED.swap(false, Ordering::Relaxed) { self.redraw = true; }
-            let wait = match (self.view, &self.reader) {
-                (View::Focus, Some(r)) if r.playing => r.next_tick.saturating_duration_since(Instant::now()).as_millis().min(1000) as i32,
-                _ => 1000,
-            };
-            match self.t.key(wait) {
-                Some(k) => {
-                    let before = self.view;
-                    self.msg.clear();
-                    if k == Some(Key::Char('q')) || k == Some(Key::Char('Q')) {
-                        if self.view == View::Picture && !image::use_sixel() { image::Fb::graphics(false); }
-                        self.save_place();
-                        break;
-                    }
-                    if k == Some(Key::Char('\t')) {
-                        self.help = !self.help; // Select
-                    } else if k == Some(Key::Home) {
-                        // Start: home to today's day view, closing any book or picture.
-                        if self.view == View::Picture && !image::use_sixel() { image::Fb::graphics(false); }
-                        self.save_place();
-                        self.reader = None;
-                        self.update_today();
-                        self.selday = self.today;
-                        self.view = View::Day;
-                        self.full = true;
-                    } else if let Some(k) = k {
-                        match self.view {
-                            View::Day | View::Month => self.day_key(k),
-                            View::Reader => self.reader_key(k),
-                            View::Contents => self.contents_key(k),
-                            View::Focus => self.focus_key(k),
-                            View::Picture => self.picture_key(k),
-                        }
-                    }
-                    if self.view == View::Picture { continue; }
-                    if before != self.view && !matches!((before, self.view), (View::Day, View::Month) | (View::Month, View::Day)) {
-                        self.full = true;
-                    }
-                    if self.redraw || self.full {
-                        self.draw_all();
-                    } else if self.view == View::Day {
-                        self.draw_header(); self.draw_items(); self.draw_list(); self.draw_msg();
-                    } else if self.view == View::Month {
-                        self.draw_header(); self.clear_body(); self.draw_month(); self.draw_msg();
-                    } else {
-                        self.draw_book_header(); self.draw_body(); self.draw_msg();
-                    }
-                    self.t.flush();
-                }
-                None => {
-                    if self.view == View::Picture { continue; }
-                    if self.view == View::Focus { self.focus_tick(); }
-                    if self.redraw { self.draw_all(); }
-                    if matches!(self.view, View::Day | View::Month) { self.draw_header(); } // keep the clock current
-                    self.t.flush();
-                }
+        self.draw();
+        while !self.quit && !QUIT.load(Ordering::Relaxed) {
+            let wait = self.reader_due().map_or(1000, |d| d.as_millis().min(1000) as i32); // keep the clock current
+            if let Some(Some(k)) = self.t.key(wait) {
+                self.handle_key(k);
             }
+            RESIZED.store(false, Ordering::Relaxed);
+            self.reader_tick();
+            self.draw();
         }
+        if self.view == View::Picture { self.image_hide(); }
+        self.reader_close();
         self.t.stop();
     }
 }
