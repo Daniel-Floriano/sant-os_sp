@@ -218,6 +218,42 @@ void reader_tick(void)
     if (NW) DUE = now + word_ms(&WD[WI], WI + 1 >= NW || WD[WI + 1].blk != WD[WI].blk);
 }
 
+/* Focus mode has three views, cycled with Y: the word alone; the word with the rest of its sentence
+ * below; the whole page of text with the word marked as it moves. */
+enum { FV_WORD, FV_SENTENCE, FV_PAGE };
+static int FVIEW, PAGE0;
+
+static int ends_sentence(const char *w)
+{
+    size_t n = strlen(w);
+    while (n && strchr("\"')]}", w[n - 1])) n--;
+    while (n >= 3 && (unsigned char)w[n - 3] == 0xe2 && (unsigned char)w[n - 2] == 0x80) n -= 3;   /* ” ’ */
+    return n && strchr(".!?", w[n - 1]);
+}
+
+static int sentence_start(int i)
+{
+    while (i > 0 && WD[i - 1].blk == WD[i].blk && !ends_sentence(WD[i - 1].w)) i--;
+    return i;
+}
+
+/* Lays out words from..to (inclusive) in rows y0..y1, x0 + width tw, a blank line between
+ * paragraphs; the current word reversed. Returns the last word that fit. */
+static int lay_words(int from, int to, int y0, int y1, int x0, int tw, int others)
+{
+    int y = y0, x = 0, last = from - 1;
+    for (int i = from; i <= to && i < NW; i++) {
+        if (i > from && WD[i].blk != WD[i - 1].blk) { y += 2; x = 0; }
+        int w = str_width(WD[i].w);
+        if (x && x + 1 + w > tw) { y++; x = 0; }
+        if (y > y1) break;
+        if (x) x++;
+        scr_put(y, x0 + x, WD[i].w, i == WI ? A_REV | A_BOLD : others);
+        x += w; last = i;
+    }
+    return last;
+}
+
 static void draw_focus(void)
 {
     char right[64];
@@ -225,25 +261,38 @@ static void draw_focus(void)
     draw_top(right);
     char *ct = str_clip(part_title(P.chapter), W - 6);
     scr_put(4, 3, ct, A_DIM); free(ct);
-    int cy = H / 2, px = W / 2 - 2, tw = text_width(), x0 = (W - tw) / 2;
-    if (cy - 2 < 5) cy = 7;
-    scr_fill(cy - 2, x0, "─", tw, A_DIM); scr_put(cy - 2, px, "┬", A_DIM);
-    scr_fill(cy + 2, x0, "─", tw, A_DIM); scr_put(cy + 2, px, "┴", A_DIM);
-    if (NW) {
-        const char *w = WD[WI].w;
-        int n, pv = pivot_of(w, &n), x = px - pv, i = 0;
-        for (const char *p = w; *p; i++) {
-            uint32_t c; size_t k = utf8_decode(p, &c);
-            char one[8]; memcpy(one, p, k); one[k] = 0;
-            scr_put(cy, x + i, one, i == pv ? A_BOLD | A_UNDER : 0);
-            p += k;
+    int tw = text_width(), x0 = (W - tw) / 2;
+    if (FVIEW == FV_PAGE && NW) {
+        if (WI < PAGE0 || PAGE0 >= NW) PAGE0 = WI;
+        if (lay_words(PAGE0, NW - 1, 6, H - 4, x0, tw, 0) < WI) {   /* the word ran off the page: turn it */
+            PAGE0 = sentence_start(WI);
+            scr_clear(); draw_frame(); draw_top(right);
+            ct = str_clip(part_title(P.chapter), W - 6); scr_put(4, 3, ct, A_DIM); free(ct);
+            lay_words(PAGE0, NW - 1, 6, H - 4, x0, tw, 0);
+        }
+    } else {
+        int cy = FVIEW == FV_SENTENCE ? 5 + (H - 8) / 4 : H / 2, px = W / 2 - 2;
+        if (cy - 2 < 5) cy = 7;
+        scr_fill(cy - 2, x0, "─", tw, A_DIM); scr_put(cy - 2, px, "┬", A_DIM);
+        scr_fill(cy + 2, x0, "─", tw, A_DIM); scr_put(cy + 2, px, "┴", A_DIM);
+        if (NW) {
+            const char *w = WD[WI].w;
+            int n, pv = pivot_of(w, &n), x = px - pv, i = 0;
+            for (const char *p = w; *p; i++) {
+                uint32_t c; size_t k = utf8_decode(p, &c);
+                char one[8]; memcpy(one, p, k); one[k] = 0;
+                scr_put(cy, x + i, one, i == pv ? A_BOLD | A_UNDER : 0);
+                p += k;
+            }
+            if (FVIEW == FV_SENTENCE) {                    /* the whole sentence the word is in */
+                int a = sentence_start(WI), z = WI;
+                while (z + 1 < NW && WD[z + 1].blk == WD[WI].blk && !ends_sentence(WD[z].w)) z++;
+                lay_words(a, z, cy + 4, H - 4, x0, tw, A_DIM);
+            }
         }
     }
-    char st[64];
-    snprintf(st, sizeof st, PLAYING ? "%d wpm" : "paused · %d wpm", P.wpm);
-    scr_put(cy + 4, (W - str_width(st)) / 2, st, A_DIM);
-    snprintf(right, sizeof right, "%d%%", NW ? (int)((long)WI * 100 / NW) : 0);
-    draw_msg("[A] Play/Pause  [↑↓] Speed  [←→] Paragraph  [B] Back", right);
+    snprintf(right, sizeof right, "%s%d wpm  %d%%", PLAYING ? "" : "paused  ", P.wpm, NW ? (int)((long)WI * 100 / NW) : 0);
+    draw_msg("[A] Play  [↑↓] Speed  [←→] Paragraph  [Y] View  [B] Back", right);
 }
 
 static void focus_key(int k)
@@ -271,7 +320,8 @@ static void focus_key(int k)
         DUE = now_ms() + 600;
         break;
     }
-    case K_BACK: case K_X: case K_Y: focus_leave(); break;
+    case K_Y: FVIEW = (FVIEW + 1) % 3; PAGE0 = NW ? sentence_start(WI) : 0; break;
+    case K_BACK: case K_X: focus_leave(); break;
     }
 }
 

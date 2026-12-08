@@ -16,11 +16,25 @@ let
     install -Dm444 ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf $out/share/fonts/truetype/DejaVuSansMono.ttf
   '';
 
-  # What foot runs: Sant OS; quitting it (q) leaves a shell, for looking around.
+  # What cage runs: Sant OS in a foot window, at the text size chosen in Sant OS's settings
+  # (Menu button). Changing the size saves it and leaves Sant OS, which starts again here in a
+  # new window. Quitting Sant OS (q) leaves a shell, for looking around.
   session = pkgs.writeShellScript "sant_os-session" ''
-    export SANT_ROOT=/boot/firmware/sant-files
-    sant_os
-    exec ${pkgs.bashInteractive}/bin/bash -l
+    export SANT_ROOT=/boot/firmware/sant-files SANT_SESSION=kiosk
+    flag=''${XDG_RUNTIME_DIR:-/tmp}/sant_os-restart
+    while :; do
+      case $(sed -n 's/^text_size=//p' $SANT_ROOT/.sant_os/settings 2>/dev/null) in
+        medium) px=14 lh=15 ;;               # 64 x 24 cells
+        large)  px=16 lh=18 ;;               # 53 x 20 cells
+        *)      px=11 lh=12 ;;               # 80 x 30 cells, the same grid as the text console
+      esac
+      rm -f "$flag"
+      ${pkgs.foot}/bin/foot --config=${footIni} \
+        -o "main.font=OpenDyslexicMono:pixelsize=$px,DejaVu Sans Mono:pixelsize=$px,Noto Color Emoji:pixelsize=$px" \
+        -o "main.line-height=$lh" sant_os
+      [ -e "$flag" ] || break
+    done
+    exec ${pkgs.foot}/bin/foot --config=${footIni} ${pkgs.bashInteractive}/bin/bash -l
   '';
 
   # 640x480 at 8x16 pixels per cell: an 80x30 screen, the same grid as the text console.
@@ -46,7 +60,7 @@ lib.mkIf (config.sant_os.display == "kiosk") {
     enable = true;
     package = cage;
     user = "player";
-    program = "${pkgs.foot}/bin/foot --config=${footIni} ${session}";
+    program = "${session}";
     environment = {
       WLR_RENDERER = "pixman";              # software rendering: no GPU driver needed
       WLR_LIBINPUT_NO_DEVICES = "1";        # start even before the buttons' virtual keyboard exists

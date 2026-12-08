@@ -341,7 +341,7 @@ void draw_day(void)
     scr_put(TITLE_ROW + 1, TITLE_COL, TITLE_2, 0);
     draw_items();
     draw_list();
-    draw_msg("[A] Open  [B] Month  [L/R] Day  [Start] Today", NULL);
+    draw_msg("[A] Open  [B] Month  [L/R] Day  [Start] Today  [Menu] Settings", NULL);
 }
 
 /* L1/R1 move a day on the home and month screens (L2/R2 are kept for the public/private switch) */
@@ -382,6 +382,40 @@ static void hline(int row, int gl, int cw, const char *l, const char *mid, const
     }
 }
 
+/* Block letters, two rows tall, like the "Nouns" title. Each glyph is a 4-pixel-tall bitmap, one
+ * string per pixel row ('#' on); two pixel rows make one text row of █ ▀ ▄. */
+static const char *BLOCKS[] = {
+    "A###|#.#|###|#.#", "B##.|###|#.#|###", "C###|#..|#..|###", "D##.|#.#|#.#|##.", "E###|##.|#..|###",
+    "F###|##.|#..|#..", "G###|#..|#.#|###", "H#.#|###|#.#|#.#", "I###|.#.|.#.|###", "J..#|..#|#.#|###",
+    "K#.#|##.|#.#|#.#", "L#..|#..|#..|###", "M#...#|##.##|#.#.#|#...#", "N#..#|##.#|#.##|#..#",
+    "O###|#.#|#.#|###", "P###|#.#|###|#..", "Q###|#.#|###|..#", "R###|#.#|##.|#.#", "S###|#..|..#|###",
+    "T###|.#.|.#.|.#.", "U#.#|#.#|#.#|###", "V#.#|#.#|#.#|.#.", "W#...#|#.#.#|##.##|#...#", "X#.#|.#.|.#.|#.#",
+    "Y#.#|#.#|.#.|.#.", "Z###|..#|#..|###", "0###|#.#|#.#|###", "1.#.|##.|.#.|###", "2##.|..#|#..|###",
+    "3###|.##|..#|###", "4#.#|#.#|###|..#", "5###|##.|..#|##.", "6#..|###|#.#|###", "7###|..#|.#.|.#.",
+    "8###|###|#.#|###", "9###|#.#|###|..#", " ..|..|..|..",
+};
+
+/* Draws text in block letters at (y, x), or only measures it when draw is 0. Returns the width. */
+static int block_text(int y, int x, const char *text, int draw)
+{
+    int w = 0;
+    for (const char *c = text; *c; c++) {
+        const char *g = NULL;
+        for (size_t i = 0; i < sizeof BLOCKS / sizeof BLOCKS[0]; i++) if (BLOCKS[i][0] == *c) { g = BLOCKS[i] + 1; break; }
+        if (!g) continue;
+        const char *row[4]; row[0] = g;
+        for (int r = 1; r < 4; r++) row[r] = strchr(row[r - 1], '|') + 1;
+        int gw = (int)(strchr(g, '|') - g);
+        for (int k = 0; draw && k < gw; k++)
+            for (int half = 0; half < 2; half++) {
+                int top = row[half * 2][k] == '#', bot = row[half * 2 + 1][k] == '#';
+                scr_put(y + half, x + w + k, top && bot ? "█" : top ? "▀" : bot ? "▄" : " ", 0);
+            }
+        w += gw + 1;
+    }
+    return w > 0 ? w - 1 : 0;
+}
+
 void draw_month(void)
 {
     draw_frame();
@@ -392,15 +426,16 @@ void draw_month(void)
     int mlen = month_len(y, m);
     int weeks = (off + mlen + 6) / 7;
     int cw = (W - 16) / 7; if (cw > 16) cw = 16; if (cw < 3) cw = 3;
-    int ch = (H - 8) / 6 - 1; if (ch < 1) ch = 1;          /* sized for 6 weeks so it never jumps */
+    int ch = (H - 9) / 6 - 1; if (ch < 1) ch = 1;          /* sized for 6 weeks so it never jumps */
     int gw = 7 * cw + 8, GL = (W - gw) / 2; if (GL < 1) GL = 1;
-    int top = 5;
+    int top = 6;                                           /* heading on rows 3-4, weekday names on row 5 */
     char t[64];
     snprintf(t, sizeof t, "%s %lld", MONTHS[m - 1], (long long)y);
-    scr_put(3, GL, t, A_BOLD);
+    if (block_text(3, GL, t, 0) <= W - 2 - GL) block_text(3, GL, t, 1);
+    else scr_put(3, GL, t, A_BOLD);                        /* too narrow for block letters */
     for (int i = 0; i < 7; i++) {                          /* full names if WEDNESDAY fits, else MON TUE ... */
         snprintf(t, sizeof t, "%.*s", cw < 10 ? 3 : 9, DAYNAMES[i]);
-        scr_put(4, GL + i * (cw + 1) + 2, t, 0);
+        scr_put(5, GL + i * (cw + 1) + 2, t, 0);
     }
     for (int j = 0; j < weeks; j++) {
         int ry = top + j * (ch + 1);

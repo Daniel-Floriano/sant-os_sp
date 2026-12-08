@@ -101,7 +101,7 @@ void image_hide(void);
 long long now_ms(void);
 
 /* ---- the screens of Sant OS (views.c, reader.c, main.c) ---- */
-enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE };
+enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS };
 enum { T_BOOK, T_PICTURE, T_NOTE };
 
 typedef struct {

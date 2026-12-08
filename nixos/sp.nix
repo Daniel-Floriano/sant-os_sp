@@ -39,6 +39,9 @@ let
         echo; echo "--- block devices ---"; lsblk 2>&1
         echo; echo "--- memory ---"; free -m 2>&1
         echo; echo "--- failed units ---"; systemctl --failed --no-pager 2>&1
+        echo; echo "--- boot time ---"; systemd-analyze 2>&1
+        echo; echo "--- slowest units ---"; systemd-analyze blame --no-pager 2>&1 | head -25
+        echo; echo "--- what Sant OS waited for ---"; systemd-analyze critical-chain --no-pager cage-tty1.service 2>&1
       } > "$d/system-info.txt"
       if [ -r /proc/config.gz ]; then zcat /proc/config.gz > "$d/kernel-config.txt"; fi
       journalctl -b --no-pager > "$d/journal.txt" 2>&1
@@ -100,8 +103,10 @@ in
     # Splash: the "Sant OS" logo, drawn once in the middle of the screen until Sant OS starts.
     "fbcon=logo-count:1"
     "fbcon=logo-pos:center"
+    "vt.global_cursor_default=0"        # no blinking "_" on the screen while it boots
   ];
   boot.consoleLogLevel = 3;             # errors only on the screen
+  systemd.services.systemd-udev-settle.enable = false;   # nothing here needs to wait for every device
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;   # fallback boot path (see README)
   boot.initrd.includeDefaultModules = false;                # everything needed is built into the kernel
@@ -143,7 +148,7 @@ in
   # ---- the screen: an 80x30 text console -------------------------------------------------
   # OpenDyslexic Mono (Daniel's choice), 8x16 so the screen stays 80x30.
   console = {
-    earlySetup = false;
+    earlySetup = true;                  # load the font in the initrd, so no text is ever drawn as "?"
     keyMap = "us";
     font = "${fonts}/share/consolefonts/opendyslexic-mono-8x16.psf";
   };

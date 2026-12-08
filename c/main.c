@@ -20,6 +20,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "sant_os.h"
 
@@ -108,6 +109,64 @@ void picture_key(int k)
     if (k == K_BACK || k == K_ENTER) { image_hide(); VIEW = V_DAY; }
 }
 
+/* ---------- settings (the Menu button) ----------
+ * Text size is foot's font size, so it only works on the kiosk display: the choice is saved in
+ * $SANT_ROOT/.sant_os/settings, and Sant OS restarts in a new foot window with that size
+ * (the kiosk's session script reads the file; see nixos/kiosk.nix). */
+static const char *SIZES[] = { "small", "medium", "large" };
+static const char *SIZE_NOTE[] = { "80 × 30 characters", "64 × 24 characters", "53 × 20 characters" };
+static int SIZE_CUR, SIZE_SEL, RESTART;
+
+static char *settings_path(void) { return FS.root ? xasprintf("%s/.sant_os/settings", FS.root) : NULL; }
+
+static void settings_load(void)
+{
+    char *p = settings_path(), line[128];
+    FILE *f = p ? fopen(p, "r") : NULL;
+    SIZE_CUR = 0;
+    while (f && fgets(line, sizeof line, f))
+        for (int i = 0; i < 3; i++)
+            if (!strncmp(line, "text_size=", 10) && !strncmp(line + 10, SIZES[i], strlen(SIZES[i]))) SIZE_CUR = i;
+    if (f) fclose(f);
+    free(p);
+}
+
+static void settings_open(void) { settings_load(); SIZE_SEL = SIZE_CUR; VIEW = V_SETTINGS; }
+
+static void draw_settings(void)
+{
+    draw_frame();
+    scr_put(3, 3, "Settings", A_BOLD);
+    char *t = xasprintf(" ◄ %s ► ", SIZES[SIZE_SEL]);
+    scr_put(5, 4, "Text size", 0);
+    scr_put(5, 16, t, A_REV | A_BOLD);
+    scr_put(6, 16, SIZE_NOTE[SIZE_SEL], A_DIM);
+    free(t);
+    draw_msg("[←→] Change  [A] Apply  [B] Back", NULL);
+}
+
+static void settings_key(int k)
+{
+    if (k == K_LEFT && SIZE_SEL > 0) SIZE_SEL--;
+    else if (k == K_RIGHT && SIZE_SEL < 2) SIZE_SEL++;
+    else if (k == K_BACK || k == K_MENU) VIEW = V_DAY;
+    else if (k == K_ENTER) {
+        const char *s = getenv("SANT_SESSION");
+        if (!s || strcmp(s, "kiosk")) { snprintf(MSG, sizeof MSG, "Text size only changes on the kiosk display."); return; }
+        if (SIZE_SEL == SIZE_CUR) { VIEW = V_DAY; return; }
+        char *dir = xasprintf("%s/.sant_os", FS.root ? FS.root : "."), *p = settings_path();
+        mkdir(dir, 0755);
+        FILE *f = p ? fopen(p, "w") : NULL;
+        if (f) { fprintf(f, "text_size=%s\n", SIZES[SIZE_SEL]); fclose(f); }
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        char *flag = xasprintf("%s/sant_os-restart", rt && *rt ? rt : "/tmp");
+        FILE *g = fopen(flag, "w"); if (g) fclose(g);
+        free(dir); free(p); free(flag);
+        if (!f) { snprintf(MSG, sizeof MSG, "Could not save the setting."); return; }
+        RESTART = 1;                                       /* leave; the session starts Sant OS again */
+    }
+}
+
 /* ---------- the modes that print and exit ---------- */
 static int selftest(void)
 {
@@ -156,6 +215,7 @@ static void draw(void)
     scr_clear();
     if (VIEW == V_DAY) draw_day();
     else if (VIEW == V_MONTH) draw_month();
+    else if (VIEW == V_SETTINGS) draw_settings();
     else reader_draw();
     scr_flush();
 }
@@ -165,6 +225,7 @@ static void handle_key(int k)
     if (k == K_QUIT && VIEW != V_IMAGE) { quit = 1; return; }
     MSG[0] = 0;
     if (k == K_SELECT) { SHOW_HELP = !SHOW_HELP; return; }
+    if (k == K_MENU && VIEW != V_SETTINGS && VIEW != V_IMAGE) { reader_close(); settings_open(); return; }
     if (k == K_START) {                                    /* home: today's day view, from anywhere */
         if (VIEW == V_IMAGE) image_hide();
         reader_close();
@@ -175,6 +236,7 @@ static void handle_key(int k)
     case V_DAY: day_key(k); break;
     case V_MONTH: month_key(k); break;
     case V_IMAGE: picture_key(k == K_QUIT ? K_BACK : k); break;
+    case V_SETTINGS: settings_key(k); if (RESTART) quit = 1; break;
     default: reader_key(k);
     }
 }
