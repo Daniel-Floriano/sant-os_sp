@@ -19,6 +19,14 @@
         "console": the bare Linux text console (the fallback; 512-glyph font, no colour emoji).
       '';
     };
+    trim.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        A sealed, firmware-like image: only the handheld's own firmware, no Nix or update tools,
+        no Perl, sudo or other tools a handheld never uses (see trim.nix). false = the full NixOS image.
+      '';
+    };
     network.enable = lib.mkEnableOption ''
       networking (Wi-Fi and DHCP). Off: the image is offline, like firmware. The kernel keeps its
       network support, so turning this on later is a one-line change'';

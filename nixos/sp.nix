@@ -69,7 +69,7 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
@@ -165,7 +165,7 @@ in
   services.getty.extraArgs = [ "--noissue" "--nohostname" "--nohints" ];
   users.motd = "";
 
-  environment.systemPackages = [ santOs santPad pkgs.nano ];
+  environment.systemPackages = [ santOs santPad ] ++ lib.optional (!config.sant_os.trim.enable) pkgs.nano;
   environment.defaultPackages = lib.mkForce [ ];
   documentation.enable = false;
 
