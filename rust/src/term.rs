@@ -34,12 +34,13 @@ pub const REV: u8 = 8;
 pub struct Screen {
     pub w: i64,
     pub h: i64,
-    cur: Vec<(char, u8)>, // '\0' = the right half of a wide character
-    prev: Vec<(char, u8)>,
+    cur: Vec<(char, u8, u32)>, // '\0' = the right half of a wide character; colour 0 = default, else 0x1rrggbb
+    prev: Vec<(char, u8, u32)>,
+    pen: u32,
 }
 
 impl Screen {
-    pub fn new() -> Screen { Screen { w: 0, h: 0, cur: Vec::new(), prev: Vec::new() } }
+    pub fn new() -> Screen { Screen { w: 0, h: 0, cur: Vec::new(), prev: Vec::new(), pen: 0 } }
 
     /// Follow the terminal's size; a new size clears the terminal and redraws every cell.
     pub fn resize(&mut self, t: &mut Term) {
@@ -47,14 +48,16 @@ impl Screen {
         if w as i64 != self.w || h as i64 != self.h || self.cur.is_empty() {
             self.w = w as i64;
             self.h = h as i64;
-            self.cur = vec![(' ', 0); w * h];
+            self.cur = vec![(' ', 0, 0); w * h];
             t.s("\x1b[0m\x1b[2J");
             self.invalidate();
         }
     }
 
-    pub fn invalidate(&mut self) { self.prev = vec![('\u{ffff}', 0xff); self.cur.len()]; }
-    pub fn clear(&mut self) { self.cur.iter_mut().for_each(|c| *c = (' ', 0)); }
+    pub fn invalidate(&mut self) { self.prev = vec![('\u{ffff}', 0xff, u32::MAX); self.cur.len()]; }
+    pub fn clear(&mut self) { self.pen = 0; self.cur.iter_mut().for_each(|c| *c = (' ', 0, 0)); }
+    /// Text colour (0xrrggbb) for the next puts; 0 = the terminal's own.
+    pub fn color(&mut self, rgb: u32) { self.pen = if rgb != 0 { 0x1000000 | (rgb & 0xffffff) } else { 0 }; }
 
     pub fn put(&mut self, y: i64, mut x: i64, s: &str, at: u8) {
         if y < 0 || y >= self.h { return; }
@@ -65,8 +68,8 @@ impl Screen {
             if x >= 0 && x + cw <= self.w {
                 let i = row + x as usize;
                 if x > 0 && self.cur[i].0 == '\0' { self.cur[i - 1].0 = ' '; }
-                self.cur[i] = (c, at);
-                if cw == 2 { self.cur[i + 1] = ('\0', at); }
+                self.cur[i] = (c, at, self.pen);
+                if cw == 2 { self.cur[i + 1] = ('\0', at, self.pen); }
                 else if x + 1 < self.w && self.cur[i + 1].0 == '\0' { self.cur[i + 1].0 = ' '; }
             }
             x += cw;
@@ -78,7 +81,7 @@ impl Screen {
     }
 
     pub fn flush(&mut self, t: &mut Term) {
-        let (mut cy, mut cx, mut cat) = (-1i64, -1i64, 0xffu8);
+        let (mut cy, mut cx, mut cat, mut cfg) = (-1i64, -1i64, 0xffu8, u32::MAX);
         let w = self.w as usize;
         let mut i = 0;
         while i < self.cur.len() {
@@ -86,12 +89,14 @@ impl Screen {
             if c == p || c.0 == '\0' { self.prev[i] = c; i += 1; continue; }
             let (y, x) = ((i / w) as i64, (i % w) as i64);
             if y != cy || x != cx { t.at(y, x); }
-            if c.1 != cat {
+            if c.1 != cat || c.2 != cfg {
                 let mut s = String::from("\x1b[0");
+                if c.2 != 0 { s += &format!(";38;2;{};{};{}", (c.2 >> 16) & 255, (c.2 >> 8) & 255, c.2 & 255); }
                 for (b, code) in [(BOLD, ";1"), (DIM, ";2"), (UNDER, ";4"), (REV, ";7")] { if c.1 & b != 0 { s += code; } }
                 s += "m";
                 t.s(&s);
                 cat = c.1;
+                cfg = c.2;
             }
             let mut b = [0u8; 4];
             t.s(c.0.encode_utf8(&mut b));
@@ -101,7 +106,7 @@ impl Screen {
             cy = y; cx = nx;
             i += 1;
         }
-        if cat != 0 && cat != 0xff { t.s("\x1b[0m"); }
+        if (cat != 0 && cat != 0xff) || (cfg != 0 && cfg != u32::MAX) { t.s("\x1b[0m"); }
         t.flush();
     }
 }

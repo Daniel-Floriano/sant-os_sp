@@ -28,6 +28,8 @@ const PW_MAX: i64 = 48;
 const MONTHS: [&str; 12] = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST",
     "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 const DAYNAMES: [&str; 7] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+/// One colour per kind of noun (Nord palette): People nord12, Places nord14, Things nord8. Text only.
+const HUE: [u32; 3] = [0xd08770, 0xa3be8c, 0x88c0d0];
 const SIZES: [&str; 3] = ["small", "medium", "large"];
 const SIZE_NOTE: [&str; 3] = ["80 × 30 characters", "64 × 24 characters", "53 × 20 characters"];
 
@@ -350,7 +352,7 @@ impl App {
                 x += *indent as i64;
             }
             match style {
-                'b' => self.put(y, x, text, BOLD),
+                'b' => { self.s.color(HUE[self.item]); self.put(y, x, text, BOLD); self.s.color(0); }
                 'd' => self.put(y, x, text, DIM),
                 'r' => self.s.fill(y, x, "─", self.pw, DIM),
                 _ => self.put(y, x, text, 0),
@@ -387,7 +389,9 @@ impl App {
             let len = text.len() as i64;
             let x = self.w / 2 + (i as i64 - self.item as i64) * GAP - len / 2;
             if x < 1 || x + len > self.w - 1 { continue; }
+            self.s.color(HUE[i]);
             self.put(self.y1, x, &text, if i == self.item { REV | BOLD } else { 0 });
+            self.s.color(0);
         }
         for y in self.ltop..=self.lbot { self.put(y, self.px - 2, "│", DIM); }
         let n = self.list_count();
@@ -400,7 +404,9 @@ impl App {
                 let (name, sub) = self.row_text(sel + k);
                 let y = self.ltop + k as i64 * self.ih;
                 let name = clip(&name, lw);
+                self.s.color(HUE[self.item]);
                 if k == 0 { self.put(y, self.lx, &format!(" {} ", name), REV | BOLD); } else { self.put(y, self.lx, &format!(" {}", name), 0); }
+                self.s.color(0);
                 if self.ih == 2 { let s = clip(&sub, lw); self.put(y + 1, self.lx + 1, &s, DIM); }
             }
             if sel > 0 { self.put(self.ltop - 1, self.lx, &format!("▲ {}", sel), DIM); }
@@ -456,8 +462,8 @@ impl App {
         }
     }
 
-    /// Text in block letters two rows tall at (y, x), or only measured when draw is false.
-    fn block_text(&mut self, y: i64, x: i64, text: &str, draw: bool) -> i64 {
+    /// Text in block letters two rows tall at (y, x).
+    fn block_text(&mut self, y: i64, x: i64, text: &str, draw: bool) {
         let mut w = 0;
         for c in text.chars() {
             let Some(g) = BLOCKS.iter().find(|g| g.starts_with(c)) else { continue };
@@ -473,7 +479,6 @@ impl App {
             }
             w += gw + 1;
         }
-        (w - 1).max(0)
     }
 
     fn draw_month(&mut self) {
@@ -484,13 +489,17 @@ impl App {
         let mlen = month_len(y, m);
         let weeks = (off + mlen + 6) / 7;
         let cw = ((self.w - 16) / 7).clamp(3, 16);
-        let ch = ((self.h - 9) / 6 - 1).max(1); // sized for 6 weeks so it never jumps
+        // "CALENDAR" in block letters where the day view has "Nouns", then the month name and year,
+        // the weekday names and the grid. On a short screen (large text) the block title is left out.
+        let title = self.h >= 24;
+        let mrow = if title { 7 } else { 3 };
+        let top = mrow + 2;
+        let ch = ((self.h - top - 3) / 6 - 1).max(1); // sized for 6 weeks so it never jumps
         let gl = ((self.w - (7 * cw + 8)) / 2).max(1);
-        let top = 6; // heading on rows 3-4, weekday names on row 5
-        let t = format!("{} {}", MONTHS[(m - 1) as usize], y);
-        if self.block_text(3, gl, &t, false) <= self.w - 2 - gl { self.block_text(3, gl, &t, true); } else { self.put(3, gl, &t, BOLD); }
+        if title { self.block_text(4, 4, "CALENDAR", true); }
+        self.put(mrow, gl, &format!("{} {}", MONTHS[(m - 1) as usize], y), BOLD);
         for (i, name) in DAYNAMES.iter().enumerate() {
-            self.put(5, gl + i as i64 * (cw + 1) + 2, if cw < 10 { &name[..3] } else { name }, 0);
+            self.put(mrow + 1, gl + i as i64 * (cw + 1) + 2, if cw < 10 { &name[..3] } else { name }, 0);
         }
         for j in 0..weeks {
             let ry = top + j * (ch + 1);
