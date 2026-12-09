@@ -460,18 +460,21 @@ void draw_month(void)
     int mlen = month_len(y, m);
     int weeks = (off + mlen + 6) / 7;
     int cw = (W - 16) / 7; if (cw > 16) cw = 16; if (cw < 3) cw = 3;
-    int ch = (H - 9) / 6 - 1; if (ch < 1) ch = 1;          /* sized for 6 weeks so it never jumps */
+    /* "Calendar" in block letters where the day view has "Nouns", then the month name and year,
+     * the weekday names and the grid. On a short screen (large text) the block title is left out. */
+    int title = H >= 24;
+    int mrow = title ? 7 : 3, top = mrow + 2;
+    int ch = (H - top - 3) / 6 - 1; if (ch < 1) ch = 1;   /* sized for 6 weeks so it never jumps */
     int gw = 7 * cw + 8, GL = (W - gw) / 2; if (GL < 1) GL = 1;
-    int top = 6;                                           /* heading on rows 3-4, weekday names on row 5 */
     char t[64];
+    if (title) block_text(TITLE_ROW, TITLE_COL, "CALENDAR", 1);
     snprintf(t, sizeof t, "%s %lld", MONTHS[m - 1], (long long)y);
     scr_color(fade(0xffffff, TODAY - SELDAY));
-    if (block_text(3, GL, t, 0) <= W - 2 - GL) block_text(3, GL, t, 1);
-    else scr_put(3, GL, t, A_BOLD);                        /* too narrow for block letters */
+    scr_put(mrow, GL, t, A_BOLD);
     scr_color(0);
     for (int i = 0; i < 7; i++) {                          /* full names if WEDNESDAY fits, else MON TUE ... */
         snprintf(t, sizeof t, "%.*s", cw < 10 ? 3 : 9, DAYNAMES[i]);
-        scr_put(5, GL + i * (cw + 1) + 2, t, 0);
+        scr_put(mrow + 1, GL + i * (cw + 1) + 2, t, 0);
     }
     for (int j = 0; j < weeks; j++) {
         int ry = top + j * (ch + 1);
