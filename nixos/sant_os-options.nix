@@ -1,4 +1,4 @@
-# The two switches of the Sant OS image.
+# The switches of the Sant OS image.
 { lib, ... }:
 {
   options.sant_os = {
@@ -30,5 +30,9 @@
     network.enable = lib.mkEnableOption ''
       networking (Wi-Fi and DHCP). Off: the image is offline, like firmware. The kernel keeps its
       network support, so turning this on later is a one-line change'';
+    games.enable = lib.mkEnableOption ''
+      native games (see games.nix): PortMaster ports, such as recompiled and decompiled games, run
+      from the ports folder of the files card. No emulators. Adds the GPU driver (Mesa, Panfrost
+      only), SDL2, sound and the sant_play launcher, about 60 MB'';
   };
 }

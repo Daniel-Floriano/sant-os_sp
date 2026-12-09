@@ -23,6 +23,10 @@ let
 
   toplevel = config.system.build.toplevel;
 
+  # FAT has no "executable" mark, so the mount decides it for every file. With games on, files are
+  # executable, as the ports' programs on the cards need to be; otherwise nothing there can run.
+  fmask = if config.sant_os.games.enable then "fmask=0022" else "fmask=0133";
+
   # Written to the SD card's FAT partition (readable on a Mac or PC) a few times after boot. If the
   # screen stays black but Linux is running, these files say why. See FLASH-AND-BOOT.md.
   bootlog = pkgs.writeShellScript "sant_os-bootlog" ''
@@ -72,11 +76,14 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ./games.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
   networking.hostName = "sant_os";
+
+  # Native games (games.nix): PortMaster ports from the ports folder of the files card.
+  sant_os.games.enable = true;
 
   # ---- network: off unless sant_os.network.enable = true -----------------------------------
   # Offline like firmware: no DHCP client, no Wi-Fi, and the Wi-Fi drivers are kept from loading.
@@ -215,7 +222,7 @@ in
   # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
   # Mounted as player's, so Sant OS can save its settings and reading places there.
   fileSystems."/boot/firmware".noCheck = true;  # no fsck of the FAT partition at every boot
-  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "uid=1000" "gid=100" "fmask=0133" "dmask=0022" ];
+  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "uid=1000" "gid=100" fmask "dmask=0022" ];
 
   # The files card: a FAT32 or exFAT card in the second slot (TF2). Its whole card is Sant OS's
   # files folder; Sant OS keeps its state in a hidden ".sant_os" folder there. Without a card,
@@ -224,7 +231,7 @@ in
   fileSystems."/media/sant_files" = {
     device = "/dev/disk/by-path/platform-4022000.mmc-part1";
     fsType = "auto";
-    options = [ "nofail" "x-systemd.device-timeout=3s" "uid=1000" "gid=100" "fmask=0133" "dmask=0022"
+    options = [ "nofail" "x-systemd.device-timeout=3s" "uid=1000" "gid=100" fmask "dmask=0022"
                 "iocharset=utf8" "noatime" ];
   };
   services.udev.extraRules = ''

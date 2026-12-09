@@ -90,7 +90,7 @@ lib.mkIf (config.sant_os.display == "kiosk") {
     };
   };
   systemd.defaultUnit = "graphical.target";
-  hardware.graphics.enable = false;         # pixman needs no Mesa drivers
+  hardware.graphics.enable = lib.mkDefault false;   # pixman needs no Mesa drivers (games.nix adds them)
 
   fonts = {
     enableDefaultPackages = false;
