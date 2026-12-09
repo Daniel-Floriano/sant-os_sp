@@ -42,6 +42,7 @@ void  scr_clear(void);                                     /* start a new frame 
 void  scr_put(int y, int x, const char *s, int attr);      /* clipped to the screen */
 void  scr_putn(int y, int x, const char *s, int maxchars, int attr);
 void  scr_fill(int y, int x, const char *ch, int count, int attr);
+void  scr_color(uint32_t rgb);                             /* text colour (0xrrggbb) for the next puts; 0 = default */
 void  scr_flush(void);                                     /* write only what changed */
 void  scr_invalidate(void);                                /* next flush redraws everything */
 int   term_fd(void);

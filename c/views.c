@@ -17,6 +17,32 @@ static const char *MOON[8] = { "🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "
 
 static int TH, TN;                                         /* the time now, hours and minutes */
 
+/* ---------- colour: one per kind of noun, fading with time ----------
+ * Text colour only. Each category has a light colour for today; the further a day is from today,
+ * the darker its colours: about 10% darker a day back, 35% a week back, 50% a month back, and
+ * 60% (the darkest) a year or more back. Secondary text stays dim grey, as before. */
+static const uint32_t HUE[3] = { 0xffb86c, 0x8be9a0, 0x8ab4ff };   /* People amber, Places green, Things blue */
+
+static double log2_1p(double x)                            /* log2(1 + x) for x >= 0, without libm */
+{
+    double v = 1 + x; int n = 0;
+    while (v >= 2) { v /= 2; n++; }
+    double t = v - 1;                                      /* v in [1, 2): a good polynomial fit of log2(v) */
+    return n + t * (1.4425 - t * (0.7213 - t * 0.2788));
+}
+
+static uint32_t fade(uint32_t rgb, i64 days)
+{
+    if (days < 0) days = -days;
+    double k = log2_1p((double)days) / log2_1p(365);
+    if (k > 1) k = 1;
+    double f = 1 - 0.6 * k;
+    unsigned r = (unsigned)(((rgb >> 16) & 255) * f), g = (unsigned)(((rgb >> 8) & 255) * f), b = (unsigned)((rgb & 255) * f);
+    return r << 16 | g << 8 | b;
+}
+
+static uint32_t hue_now(int item) { return fade(HUE[item], TODAY - SELDAY); }
+
 void update_today(void)
 {
     time_t t = time(NULL); struct tm tm;
@@ -261,7 +287,7 @@ static void draw_pane_lines(void)
             scr_put(y, x, l, A_DIM); x += str_width(l);
         } else x += PL[r].indent;
         switch (PL[r].style) {
-        case 'b': scr_put(y, x, PL[r].text, A_BOLD); break;
+        case 'b': scr_color(hue_now(ITEM)); scr_put(y, x, PL[r].text, A_BOLD); scr_color(0); break;
         case 'd': scr_put(y, x, PL[r].text, A_DIM); break;
         case 'r': scr_fill(y, x, "─", PW, A_DIM); break;
         default:  scr_put(y, x, PL[r].text, 0);
@@ -286,7 +312,9 @@ static void draw_items(void)
         int len = (int)strlen(text);
         int x = W / 2 + (i - ITEM) * GAP - len / 2;
         if (x < 1 || x + len > W - 1) continue;
+        scr_color(hue_now(i));
         scr_put(Y1, x, text, i == ITEM ? A_REV | A_BOLD : 0);
+        scr_color(0);
     }
 }
 
@@ -314,8 +342,14 @@ static void draw_list(void)
             row_text(i, &nm, &sub);
             char *name = str_clip(nm, LW - 2);
             char *t = xasprintf(k == 0 ? " %s " : " %s", name);
+            scr_color(hue_now(ITEM));
             scr_put(y, LX, t, k == 0 ? A_REV | A_BOLD : 0);
-            if (IH == 2) { char *s = str_clip(sub, LW - 2); scr_put(y + 1, LX + 1, s, A_DIM); free(s); }
+            scr_color(0);
+            if (IH == 2) {                                 /* dim, and fading with the day like the names */
+                char *s = str_clip(sub, LW - 2);
+                scr_color(fade(0xffffff, TODAY - SELDAY)); scr_put(y + 1, LX + 1, s, A_DIM); scr_color(0);
+                free(s);
+            }
             free(t); free(name); free(sub);
         }
         char t[32];
@@ -431,8 +465,10 @@ void draw_month(void)
     int top = 6;                                           /* heading on rows 3-4, weekday names on row 5 */
     char t[64];
     snprintf(t, sizeof t, "%s %lld", MONTHS[m - 1], (long long)y);
+    scr_color(fade(0xffffff, TODAY - SELDAY));
     if (block_text(3, GL, t, 0) <= W - 2 - GL) block_text(3, GL, t, 1);
     else scr_put(3, GL, t, A_BOLD);                        /* too narrow for block letters */
+    scr_color(0);
     for (int i = 0; i < 7; i++) {                          /* full names if WEDNESDAY fits, else MON TUE ... */
         snprintf(t, sizeof t, "%.*s", cw < 10 ? 3 : 9, DAYNAMES[i]);
         scr_put(5, GL + i * (cw + 1) + 2, t, 0);
@@ -447,8 +483,10 @@ void draw_month(void)
                 int dnum = j * 7 + c - off + 1;
                 if (r == 0 && dnum >= 1 && dnum <= mlen) {
                     snprintf(t, sizeof t, "%d", dnum);
-                    int today = SELDAY - (d - 1) + (dnum - 1) == TODAY;
-                    scr_put(yy, x + 1, t, today ? A_UNDER : 0);
+                    i64 day = SELDAY - (d - 1) + (dnum - 1);
+                    scr_color(day < TODAY ? fade(0xffffff, TODAY - day) : 0);   /* past days darken with age */
+                    scr_put(yy, x + 1, t, day == TODAY ? A_UNDER : 0);
+                    scr_color(0);
                 }
                 x += cw;
                 scr_put(yy, x++, "│", 0);
