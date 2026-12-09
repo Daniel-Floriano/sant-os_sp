@@ -52,8 +52,9 @@ let
     [csd]
     preferred=none
     [colors-dark]
-    background=000000
-    foreground=ffffff
+    # Nord (nordtheme.com): nord0 background, nord4 text
+    background=2e3440
+    foreground=d8dee9
   '';
 in
 lib.mkIf (config.sant_os.display == "kiosk") {

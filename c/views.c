@@ -17,31 +17,10 @@ static const char *MOON[8] = { "🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "
 
 static int TH, TN;                                         /* the time now, hours and minutes */
 
-/* ---------- colour: one per kind of noun, fading with time ----------
- * Text colour only. Each category has a light colour for today; the further a day is from today,
- * the darker its colours: about 10% darker a day back, 35% a week back, 50% a month back, and
- * 60% (the darkest) a year or more back. Secondary text stays dim grey, as before. */
-static const uint32_t HUE[3] = { 0xffb86c, 0x8be9a0, 0x8ab4ff };   /* People amber, Places green, Things blue */
-
-static double log2_1p(double x)                            /* log2(1 + x) for x >= 0, without libm */
-{
-    double v = 1 + x; int n = 0;
-    while (v >= 2) { v /= 2; n++; }
-    double t = v - 1;                                      /* v in [1, 2): a good polynomial fit of log2(v) */
-    return n + t * (1.4425 - t * (0.7213 - t * 0.2788));
-}
-
-static uint32_t fade(uint32_t rgb, i64 days)
-{
-    if (days < 0) days = -days;
-    double k = log2_1p((double)days) / log2_1p(365);
-    if (k > 1) k = 1;
-    double f = 1 - 0.6 * k;
-    unsigned r = (unsigned)(((rgb >> 16) & 255) * f), g = (unsigned)(((rgb >> 8) & 255) * f), b = (unsigned)((rgb & 255) * f);
-    return r << 16 | g << 8 | b;
-}
-
-static uint32_t hue_now(int item) { return fade(HUE[item], TODAY - SELDAY); }
+/* ---------- colour: one per kind of noun (Nord palette, nordtheme.com) ----------
+ * Text colour only; secondary text stays dim. Background and normal text come from the terminal. */
+static const uint32_t HUE[3] = { 0xd08770, 0xa3be8c, 0x88c0d0 };   /* People nord12, Places nord14, Things nord8 */
+#define hue_now(item) HUE[item]
 
 void update_today(void)
 {
@@ -347,7 +326,7 @@ static void draw_list(void)
             scr_color(0);
             if (IH == 2) {                                 /* dim, and fading with the day like the names */
                 char *s = str_clip(sub, LW - 2);
-                scr_color(fade(0xffffff, TODAY - SELDAY)); scr_put(y + 1, LX + 1, s, A_DIM); scr_color(0);
+                scr_put(y + 1, LX + 1, s, A_DIM);
                 free(s);
             }
             free(t); free(name); free(sub);
@@ -469,9 +448,7 @@ void draw_month(void)
     char t[64];
     if (title) block_text(TITLE_ROW, TITLE_COL, "CALENDAR", 1);
     snprintf(t, sizeof t, "%s %lld", MONTHS[m - 1], (long long)y);
-    scr_color(fade(0xffffff, TODAY - SELDAY));
     scr_put(mrow, GL, t, A_BOLD);
-    scr_color(0);
     for (int i = 0; i < 7; i++) {                          /* full names if WEDNESDAY fits, else MON TUE ... */
         snprintf(t, sizeof t, "%.*s", cw < 10 ? 3 : 9, DAYNAMES[i]);
         scr_put(mrow + 1, GL + i * (cw + 1) + 2, t, 0);
@@ -487,9 +464,7 @@ void draw_month(void)
                 if (r == 0 && dnum >= 1 && dnum <= mlen) {
                     snprintf(t, sizeof t, "%d", dnum);
                     i64 day = SELDAY - (d - 1) + (dnum - 1);
-                    scr_color(day < TODAY ? fade(0xffffff, TODAY - day) : 0);   /* past days darken with age */
                     scr_put(yy, x + 1, t, day == TODAY ? A_UNDER : 0);
-                    scr_color(0);
                 }
                 x += cw;
                 scr_put(yy, x++, "│", 0);
