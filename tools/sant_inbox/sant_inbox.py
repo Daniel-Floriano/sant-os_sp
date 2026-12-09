@@ -12,7 +12,7 @@ The files card goes in the handheld's second slot (TF2); its whole root is Sant 
 --sync finds it by the .sant_os folder Sant OS leaves on it (put one there yourself on a new card:
 mkdir /Volumes/NAME/.sant_os), else uses the old /Volumes/SANT_OS/sant-files.
 It only adds files: it never renames, changes or deletes anything on the card, never touches
-.sant_os (reading places are kept by path), and copies bytes only, so no ._ files are made.
+.sant_os (reading places are kept by path) or ports/ (PortMaster), and copies bytes only, so no ._ files are made.
 
 Folders, under ~/sant_os (or --base):
     inbox/      drop new files here
@@ -30,6 +30,7 @@ import datetime, glob, os, re, shutil, struct, subprocess, sys, tempfile, zipfil
 import naming
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+KEEP_OFF = ("ports",)                      # card folders that belong to something else (PortMaster): never written
 OLD_CARD = "/Volumes/SANT_OS/sant-files"   # the system card's files folder (old layout)
 
 
@@ -231,7 +232,7 @@ def sync(base, card, go):
         sys.exit("Card not found at %s (is it in the Mac? Name it with --card /Volumes/NAME)" % card)
     n = 0
     for d, dirs, files in os.walk(lib):
-        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not (d == lib and x.lower() in KEEP_OFF)]
         for f in files:
             if f.startswith("."):
                 continue
