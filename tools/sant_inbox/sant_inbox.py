@@ -5,7 +5,14 @@ Runs on the Mac, not on the handheld. Python 3 standard library only.
 
     python3 sant_inbox.py              show what it would do, change nothing
     python3 sant_inbox.py --go         do it
-    python3 sant_inbox.py --sync       copy new library files to the card (/Volumes/SANT_OS/sant-files)
+    python3 sant_inbox.py --sync       copy new library files to the files card (add --go to copy)
+    python3 sant_inbox.py --sync --card /Volumes/NAME    name the card yourself
+
+The files card goes in the handheld's second slot (TF2); its whole root is Sant OS's files folder.
+--sync finds it by the .sant_os folder Sant OS leaves on it (put one there yourself on a new card:
+mkdir /Volumes/NAME/.sant_os), else uses the old /Volumes/SANT_OS/sant-files.
+It only adds files: it never renames, changes or deletes anything on the card, never touches
+.sant_os (reading places are kept by path), and copies bytes only, so no ._ files are made.
 
 Folders, under ~/sant_os (or --base):
     inbox/      drop new files here
@@ -19,11 +26,22 @@ the first line of a note), and uses OCR only for scans and pictures without a ca
 macOS Vision through ocr.swift, else tesseract, else none. The rules for the new name are in
 naming.py. It never deletes or overwrites a file.
 """
-import datetime, os, re, shutil, struct, subprocess, sys, tempfile, zipfile
+import datetime, glob, os, re, shutil, struct, subprocess, sys, tempfile, zipfile
 import naming
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CARD = "/Volumes/SANT_OS/sant-files"
+OLD_CARD = "/Volumes/SANT_OS/sant-files"   # the system card's files folder (old layout)
+
+
+def find_card():
+    """The files card in the second slot: its whole root is the files folder, and Sant OS has left a
+    .sant_os folder there once it has run. Else the old folder on the system card."""
+    cards = sorted(glob.glob("/Volumes/*/.sant_os"))
+    if len(cards) == 1:
+        return os.path.dirname(cards[0])
+    if len(cards) > 1:
+        sys.exit("More than one Sant OS card: %s. Pick one with --card." % ", ".join(os.path.dirname(c) for c in cards))
+    return OLD_CARD
 KINDS = {".epub": "book", ".vcf": "person", ".ics": "event", ".md": "note", ".txt": "note",
          ".png": "picture", ".jpg": "picture", ".jpeg": "picture", ".gif": "picture", ".bmp": "picture",
          ".heic": "picture", ".pdf": "document", ".tif": "picture", ".tiff": "picture"}
@@ -210,7 +228,7 @@ def sync(base, card, go):
     """Copy library files that are not on the card yet. Nothing on the card is changed or deleted."""
     lib = os.path.join(base, "library")
     if not os.path.isdir(card):
-        sys.exit("Card not found at %s (is it in the Mac?)" % card)
+        sys.exit("Card not found at %s (is it in the Mac? Name it with --card /Volumes/NAME)" % card)
     n = 0
     for d, dirs, files in os.walk(lib):
         dirs[:] = [x for x in dirs if not x.startswith(".")]
@@ -226,6 +244,7 @@ def sync(base, card, go):
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copyfile(src, dest)        # FAT has no Mac metadata: copy the bytes only
             n += 1
+    print("Card: " + card)
     print("%d new file%s for the card." % (n, "" if n == 1 else "s") + ("" if go or not n else " Run again with --go to copy."))
 
 
@@ -234,7 +253,7 @@ def main():
     opt = lambda k, d: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
     base = os.path.expanduser(opt("--base", "~/sant_os"))
     if "--sync" in a:
-        sync(base, opt("--card", CARD), "--go" in a)
+        sync(base, opt("--card", None) or find_card(), "--go" in a)
     else:
         file_all(base, "--go" in a)
 
