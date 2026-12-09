@@ -157,6 +157,8 @@ in
   # ---- users and auto-start --------------------------------------------------------------
   users.users.player = {
     isNormalUser = true;
+    uid = 1000;                             # fixed, so the SD cards can be mounted as player's
+    group = "users";
     extraGroups = [ "wheel" "input" "video" ];
     initialPassword = "";
   };
@@ -177,7 +179,7 @@ in
   # Sant OS on the main screen. Quitting it (q) drops to a shell.
   programs.bash.loginShellInit = lib.mkIf (config.sant_os.display == "console") ''
     if [ "$(tty)" = /dev/tty1 ]; then
-      export SANT_ROOT=/boot/firmware/sant-files
+      . /etc/sant_os/root.sh
       sant_os
     fi
   '';
@@ -211,7 +213,28 @@ in
   # ---- the SD card -----------------------------------------------------------------------
   # Partition 1 is FAT so you can read and write it from a Mac or PC: boot files, plus a
   # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
-  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "fmask=0133" "dmask=0022" ];
+  # Mounted as player's, so Sant OS can save its settings and reading places there.
+  fileSystems."/boot/firmware".noCheck = true;  # no fsck of the FAT partition at every boot
+  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "uid=1000" "gid=100" "fmask=0133" "dmask=0022" ];
+
+  # The files card: a FAT32 or exFAT card in the second slot (TF2). Its whole card is Sant OS's
+  # files folder; Sant OS keeps its state in a hidden ".sant_os" folder there. Without a card,
+  # Sant OS uses the "sant-files" folder on the system card. A card put in after boot is mounted
+  # too (the udev rule); restart Sant OS (Menu, or quit) to switch to it.
+  fileSystems."/media/sant_files" = {
+    device = "/dev/disk/by-path/platform-4022000.mmc-part1";
+    fsType = "auto";
+    options = [ "nofail" "x-systemd.device-timeout=3s" "uid=1000" "gid=100" "fmask=0133" "dmask=0022"
+                "iocharset=utf8" "noatime" ];
+  };
+  services.udev.extraRules = ''
+    SUBSYSTEM=="block", ENV{ID_PATH}=="platform-4022000.mmc", ENV{ID_PART_ENTRY_NUMBER}=="1", ENV{SYSTEMD_WANTS}+="media-sant_files.mount"
+  '';
+  environment.etc."sant_os/root.sh".text = ''
+    if grep -q " /media/sant_files " /proc/mounts; then SANT_ROOT=/media/sant_files
+    else SANT_ROOT=/boot/firmware/sant-files; fi
+    export SANT_ROOT
+  '';
 
   image.baseName = "sant_os-rg35xx-sp";
 

@@ -20,9 +20,10 @@ let
   # (Menu button). Changing the size saves it and leaves Sant OS, which starts again here in a
   # new window. Quitting Sant OS (q) leaves a shell, for looking around.
   session = pkgs.writeShellScript "sant_os-session" ''
-    export SANT_ROOT=/boot/firmware/sant-files SANT_SESSION=kiosk
+    export SANT_SESSION=kiosk
     flag=''${XDG_RUNTIME_DIR:-/tmp}/sant_os-restart
     while :; do
+      . /etc/sant_os/root.sh                 # the TF2 files card if it is in, else the system card
       case $(sed -n 's/^text_size=//p' $SANT_ROOT/.sant_os/settings 2>/dev/null) in
         medium) px=14 lh=15 ;;               # 64 x 24 cells
         large)  px=16 lh=18 ;;               # 53 x 20 cells
@@ -68,7 +69,7 @@ lib.mkIf (config.sant_os.display == "kiosk") {
   };
   systemd.services."cage-tty1" = {
     wants = [ "boot-firmware.mount" ];
-    after = [ "boot-firmware.mount" ];
+    after = [ "boot-firmware.mount" "media-sant_files.mount" ];
     serviceConfig = { Restart = "always"; RestartSec = 2; };
     # If the kiosk cannot start (three failures in two minutes, say the display will not do KMS),
     # fall back to Sant OS on the text console, so the screen is never left black. Its log is in
@@ -78,9 +79,9 @@ lib.mkIf (config.sant_os.display == "kiosk") {
   systemd.services.sant_os-console = {
     description = "Sant OS on the text console (the kiosk's fallback)";
     conflicts = [ "getty@tty1.service" ];
-    environment = { TERM = "linux"; SANT_ROOT = "/boot/firmware/sant-files"; };
+    environment = { TERM = "linux"; };
     serviceConfig = {
-      ExecStart = "/run/current-system/sw/bin/sant_os";
+      ExecStart = "${pkgs.bash}/bin/bash -c '. /etc/sant_os/root.sh; exec /run/current-system/sw/bin/sant_os'";
       User = "player";
       TTYPath = "/dev/tty1"; TTYReset = "yes"; TTYVHangup = "yes";
       StandardInput = "tty-force"; StandardOutput = "tty"; StandardError = "journal";
