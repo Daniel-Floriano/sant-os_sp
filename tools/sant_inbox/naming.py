@@ -6,7 +6,7 @@ folders), so the name alone has to say what the file is and keep it unique. Chan
 change the convention.
 
 THESE RULES ARE PLACEHOLDERS until Daniel's handoff file from the renaming project replaces them.
-For now: lowercase with underscores (CLAUDE.md), a date first when there is one, then the title.
+For now: the day first (2026-12-09), then the title, lowercase with underscores (CLAUDE.md).
 
 What the app needs (from c/files.c and rust/src/files.rs, both versions alike):
   - It reads every file under sant-files/, in any folder, and sorts it by extension only.
@@ -24,7 +24,7 @@ info has: path, ext (".pdf"), kind ("book" "picture" "note" "person" "event" "do
 title, author, date ("2026-12-09" or ""), text (first part of the text, or OCR), how ("metadata",
 "text", "ocr" or "").
 """
-import re
+import datetime, re
 
 KINDS = ("person", "event", "book", "picture", "note", "document")   # kinds it names; the rest go to review
 
@@ -44,27 +44,24 @@ def first_line(text):
 
 
 def decide(info):
+    """Every name starts with its day, 2026-12-09, because Sant OS puts each file in the calendar
+    on the day its name starts with. Books and contacts have no day of their own that fits, so
+    they get the day they were filed. Anything else without a sure date goes to review."""
     if info["kind"] not in KINDS:
         return None, "not a kind Sant OS knows"
     title = info["title"] or first_line(info["text"])
     date = info["date"]
-    if info["kind"] == "book":
+    if info["kind"] in ("book", "person"):
         if not title:
-            return None, "book with no title"
-        parts = [clean(info["author"], 30), clean(title)]
-    elif info["kind"] == "person":
-        if not title:
-            return None, "contact with no name"
-        parts = [clean(title)]
+            return None, "%s with no %s" % (("book", "title") if info["kind"] == "book" else ("contact", "name"))
+        date = datetime.date.today().isoformat()
+        parts = [date, clean(info["author"], 30), clean(title)]
     elif info["kind"] == "picture" and info["how"] == "metadata":
-        if not date:
-            return None, "photo with no date"
         parts = [date, clean(title) or "photo"]
     else:
         if not title or not date:
             return None, "no %s found" % ("title" if not title else "date")
         parts = [date, clean(title)]
-    name = "_".join(p for p in parts if p)
-    if not name:
-        return None, "nothing to name it by"
-    return name + info["ext"], ""
+    if not re.match(r"\d{4}-\d\d-\d\d$", parts[0] or ""):
+        return None, "no date found"
+    return "_".join(p for p in parts if p) + info["ext"], ""
