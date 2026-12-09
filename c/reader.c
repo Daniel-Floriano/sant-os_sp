@@ -382,7 +382,7 @@ static void contents_key(int k)
 /* ---------- the reader ---------- */
 void reader_draw(void)
 {
-    if (!B) { VIEW = V_DAY; return; }
+    if (!B) { VIEW = HOME_VIEW; return; }
     draw_frame();
     if (VIEW == V_FOCUS) { draw_focus(); return; }
     if (VIEW == V_CONTENTS) { draw_contents(); return; }
@@ -424,6 +424,6 @@ void reader_key(int k)
         break;
     case K_ENTER: case K_X: focus_start(); break;
     case K_Y: contents_open(); break;
-    case K_BACK: reader_close(); VIEW = V_DAY; break;
+    case K_BACK: reader_close(); VIEW = HOME_VIEW; break;
     }
 }

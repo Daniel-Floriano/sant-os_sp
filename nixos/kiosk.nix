@@ -24,7 +24,7 @@ let
     flag=''${XDG_RUNTIME_DIR:-/tmp}/sant_os-restart
     while :; do
       . /etc/sant_os/root.sh                 # the TF2 files card if it is in, else the system card
-      case $(sed -n 's/^text_size=//p' $SANT_ROOT/.sant_os/settings 2>/dev/null) in
+      case $(sed -n 's/^text_size=//p' $SANT_HOME/.sant_os/settings 2>/dev/null) in
         medium) px=14 lh=15 ;;               # 64 x 24 cells
         large)  px=16 lh=18 ;;               # 53 x 20 cells
         *)      px=11 lh=12 ;;               # 80 x 30 cells, the same grid as the text console

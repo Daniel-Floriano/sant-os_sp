@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "calendar.h"
 
-#define SANT_VERSION "0.10.0"
+#define SANT_VERSION "0.11.0"
 
 /* ---- text (text.c): UTF-8, display width, clipping, wrapping ---- */
 size_t utf8_decode(const char *s, uint32_t *cp);          /* bytes used (>= 1), U+FFFD on bad input */
@@ -61,7 +61,7 @@ int  input_pending_esc(void);                              /* a lone ESC is wait
 void input_flush_esc(void);                                /* give up waiting: drop the lone ESC */
 
 /* ---- files (files.c) ---- */
-enum ftype { F_VCF, F_ICS, F_CSV, F_MD, F_TXT, F_MKV, F_FLAC, F_FFV1, F_EPUB, F_IMG, F_NTYPES };
+enum ftype { F_VCF, F_ICS, F_CSV, F_MD, F_TXT, F_MKV, F_FLAC, F_FFV1, F_EPUB, F_IMG, F_SH /* ports, at the root only */, F_NTYPES };
 typedef struct { strlist f[F_NTYPES]; char *root; char *err; } fileset;
 void resolve_root(fileset *fs, const char *arg, const char *argv0);
 void scan_files(fileset *fs);
@@ -102,11 +102,12 @@ void image_hide(void);
 long long now_ms(void);
 
 /* ---- the screens of Sant OS (views.c, reader.c, main.c) ---- */
-enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS };
-enum { T_BOOK, T_PICTURE, T_NOTE };
+enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS, V_LIBRARY };
+enum { T_BOOK, T_PICTURE, T_NOTE, T_PORT };
 
 typedef struct {
     int kind; char *file;
+    int dated; i64 day;               /* from a name that starts YYYY-MM-DD */
     int meta;                         /* details below have been read */
     char *title, *author, *err; int nch, w, h;
 } thing;
@@ -117,9 +118,13 @@ extern thing *THINGS; extern int NTHINGS;
 extern int VIEW, ITEM, LSEL[3];
 extern i64 SELDAY, TODAY;
 extern char MSG[512];
+extern int HOME_VIEW;                 /* where B leaves a book or picture: V_DAY or V_LIBRARY */
 extern int SHOW_HELP;                 /* footer help on or off (Select) */
 
 void build_things(void);
+int  shown_things(const int **v);
+void list_select(int i);             /* select row i of that list */
+void port_play(const char *file);    /* main.c: start a game through sant_play */    /* the things listed now: that day's in the day view, all in the library */
 void thing_meta(thing *t);
 
 /* views.c */

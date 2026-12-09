@@ -240,7 +240,9 @@ in
   environment.etc."sant_os/root.sh".text = ''
     if grep -q " /media/sant_files " /proc/mounts; then SANT_ROOT=/media/sant_files
     else SANT_ROOT=/boot/firmware/sant-files; fi
-    export SANT_ROOT
+    # Sant OS itself follows the card in and out while it runs (SANT_CARD), and keeps its
+    # settings on the system card (SANT_HOME), whichever card holds the files.
+    export SANT_ROOT SANT_CARD=/media/sant_files SANT_HOME=/boot/firmware/sant-files
   '';
 
   image.baseName = "sant_os-rg35xx-sp";

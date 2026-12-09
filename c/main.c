@@ -13,6 +13,8 @@
  * Things      books and notes open in the reader (f focus mode, c contents); pictures fill the screen
  * q quits.  Fully offline: no network connections of any kind. */
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -21,6 +23,7 @@
 #include <strings.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "sant_os.h"
 
@@ -30,7 +33,7 @@ thing *THINGS; int NTHINGS;
 int VIEW = V_DAY, ITEM = 0, LSEL[3];
 i64 SELDAY, TODAY;
 char MSG[512];
-int SHOW_HELP = 1;
+int SHOW_HELP = 1, HOME_VIEW = V_DAY;
 
 static volatile sig_atomic_t winch, quit;
 static void on_winch(int s) { (void)s; winch = 1; }
@@ -43,6 +46,14 @@ static void add_thing(int kind, const char *file)
     thing *t = &THINGS[NTHINGS++];
     memset(t, 0, sizeof *t);
     t->kind = kind; t->file = xstrdup(file); t->title = xstrdup(base_name(file));
+    const char *b = t->title;                              /* the day it belongs to: YYYY-MM-DD_... */
+    int ok = strlen(b) >= 10 && b[4] == '-' && b[7] == '-' && (!b[10] || b[10] == '_' || b[10] == '.');
+    for (int i = 0; ok && i < 10; i++) if (i != 4 && i != 7 && (b[i] < '0' || b[i] > '9')) ok = 0;
+    if (ok) {
+        int y = atoi(b), m = atoi(b + 5), d = atoi(b + 8);
+        if (m >= 1 && m <= 12 && d >= 1 && d <= month_len(y, m)) { t->dated = 1; t->day = days_from_civil(y, m, d); }
+    }
+    if (kind == T_PORT) { char *e = strrchr(t->title, '.'); if (e) *e = 0; }
 }
 
 static int by_base(const void *a, const void *b)
@@ -62,6 +73,55 @@ void build_things(void)
     if (notes.n > 1) qsort(notes.v, (size_t)notes.n, sizeof(char *), by_base);
     for (int i = 0; i < notes.n; i++) add_thing(T_NOTE, notes.v[i]);
     sl_free(&notes);
+    for (int i = 0; i < FS.f[F_SH].n; i++) add_thing(T_PORT, FS.f[F_SH].v[i]);
+}
+
+/* ---------- the files card: Sant OS follows it in and out ----------
+ * SANT_CARD is where the files card mounts (the TF2 slot), SANT_HOME the system card's folder. */
+static int mounted(const char *dir)
+{
+    FILE *f = fopen("/proc/self/mounts", "r");
+    char line[1024], mp[512]; int yes = 0;
+    while (f && !yes && fgets(line, sizeof line, f)) yes = sscanf(line, "%*s %511s", mp) == 1 && !strcmp(mp, dir);
+    if (f) fclose(f);
+    return yes;
+}
+
+static const char *pick_root(const char *arg)
+{
+    const char *c = getenv("SANT_CARD"), *h = getenv("SANT_HOME");
+    if (arg) return arg;
+    if (c && *c && mounted(c)) return c;
+    return h && *h ? h : NULL;                             /* NULL: $SANT_ROOT, then the usual places */
+}
+
+static void load_all(const char *root, const char *argv0)
+{
+    for (int i = 0; i < NTHINGS; i++) { free(THINGS[i].file); free(THINGS[i].title); free(THINGS[i].author); free(THINGS[i].err); }
+    NTHINGS = 0;
+    free(FS.root); free(FS.err);
+    resolve_root(&FS, root, argv0);
+    scan_files(&FS);
+    PEOPLE_LIST = (contacts){ 0 };                         /* the old list is left behind: a card swap is rare */
+    load_contacts(&FS.f[F_VCF], &PEOPLE_LIST);
+    build_things();
+    memset(LSEL, 0, sizeof LSEL);
+}
+
+/* ---------- games: a port's .sh runs through sant_play, which pauses Sant OS until the game ends ---------- */
+void port_play(const char *file)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); }
+        execlp("sant_play", "sant_play", file, (char *)NULL);
+        _exit(127);
+    }
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
+        snprintf(MSG, sizeof MSG, pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 127 ? "Games are not installed on this system." : "The game could not start.");
+    else snprintf(MSG, sizeof MSG, "Starting %s…", base_name(file));
 }
 
 void thing_meta(thing *t)
@@ -90,34 +150,37 @@ void picture_open(int i)
     int r = image_show(THINGS[i].file);
     if (r == 0) { PIC = i; VIEW = V_IMAGE; return; }
     image_hide();
+    VIEW = HOME_VIEW;
     if (r == -1) snprintf(MSG, sizeof MSG, "Pictures show on the handheld's own screen (no framebuffer here).");
     else snprintf(MSG, sizeof MSG, "This picture could not be read.");
-    VIEW = V_DAY;
 }
 
 void picture_key(int k)
 {
     int step = k == K_RIGHT || k == K_DOWN || k == K_PGDN ? 1 : k == K_LEFT || k == K_UP || k == K_PGUP ? -1 : 0;
     if (step) {
-        for (int i = PIC + step; i >= 0 && i < NTHINGS; i += step)
-            if (THINGS[i].kind == T_PICTURE) {
-                if (image_show(THINGS[i].file) == 0) { PIC = i; LSEL[2] = i; }
+        const int *v; int n = shown_things(&v), at = 0;      /* the next picture in the list on screen */
+        while (at < n && v[at] != PIC) at++;
+        for (int i = at + step; i >= 0 && i < n; i += step)
+            if (THINGS[v[i]].kind == T_PICTURE) {
+                if (image_show(THINGS[v[i]].file) == 0) { PIC = v[i]; list_select(i); }
                 break;
             }
         return;
     }
-    if (k == K_BACK || k == K_ENTER) { image_hide(); VIEW = V_DAY; }
+    if (k == K_BACK || k == K_ENTER) { image_hide(); VIEW = HOME_VIEW; }
 }
 
 /* ---------- settings (the Menu button) ----------
  * Text size is foot's font size, so it only works on the kiosk display: the choice is saved in
- * $SANT_ROOT/.sant_os/settings, and Sant OS restarts in a new foot window with that size
+ * $SANT_HOME/.sant_os/settings on the system card (whichever card holds the files), and Sant OS restarts in a new foot window with that size
  * (the kiosk's session script reads the file; see nixos/kiosk.nix). */
 static const char *SIZES[] = { "small", "medium", "large" };
 static const char *SIZE_NOTE[] = { "80 × 30 characters", "64 × 24 characters", "53 × 20 characters" };
 static int SIZE_CUR, SIZE_SEL, RESTART;
 
-static char *settings_path(void) { return FS.root ? xasprintf("%s/.sant_os/settings", FS.root) : NULL; }
+static const char *settings_dir(void) { const char *h = getenv("SANT_HOME"); return h && *h ? h : FS.root; }
+static char *settings_path(void) { return settings_dir() ? xasprintf("%s/.sant_os/settings", settings_dir()) : NULL; }
 
 static void settings_load(void)
 {
@@ -154,7 +217,7 @@ static void settings_key(int k)
         const char *s = getenv("SANT_SESSION");
         if (!s || strcmp(s, "kiosk")) { snprintf(MSG, sizeof MSG, "Text size only changes on the kiosk display."); return; }
         if (SIZE_SEL == SIZE_CUR) { VIEW = V_DAY; return; }
-        char *dir = xasprintf("%s/.sant_os", FS.root ? FS.root : "."), *p = settings_path();
+        char *dir = xasprintf("%s/.sant_os", settings_dir() ? settings_dir() : "."), *p = settings_path();
         mkdir(dir, 0755);
         FILE *f = p ? fopen(p, "w") : NULL;
         if (f) { fprintf(f, "text_size=%s\n", SIZES[SIZE_SEL]); fclose(f); }
@@ -213,7 +276,7 @@ static void draw(void)
 {
     if (VIEW == V_IMAGE) return;                           /* the picture owns the screen */
     scr_clear();
-    if (VIEW == V_DAY) draw_day();
+    if (VIEW == V_DAY || VIEW == V_LIBRARY) draw_day();
     else if (VIEW == V_MONTH) draw_month();
     else if (VIEW == V_SETTINGS) draw_settings();
     else reader_draw();
@@ -233,7 +296,7 @@ static void handle_key(int k)
         return;
     }
     switch (VIEW) {
-    case V_DAY: day_key(k); break;
+    case V_DAY: case V_LIBRARY: day_key(k); break;
     case V_MONTH: month_key(k); break;
     case V_IMAGE: picture_key(k == K_QUIT ? K_BACK : k); break;
     case V_SETTINGS: settings_key(k); if (RESTART) quit = 1; break;
@@ -255,11 +318,9 @@ int main(int argc, char **argv)
     }
     if (!strcmp(mode, "selftest")) return selftest();
 
-    resolve_root(&FS, root_arg, argv[0]);
-    scan_files(&FS);
-    load_contacts(&FS.f[F_VCF], &PEOPLE_LIST);
+    load_all(pick_root(root_arg), argv[0]);
     if (!strcmp(mode, "contacts")) { print_contacts(); return 0; }
-    build_things();
+    int mfd = open("/proc/self/mounts", O_RDONLY);        /* tells poll() when a card comes or goes */
 
     if (!isatty(STDIN_FILENO)) { fprintf(stderr, "sant_os: needs a terminal\n"); return 1; }
     struct sigaction sa = { 0 };
@@ -275,8 +336,21 @@ int main(int argc, char **argv)
         long due = reader_due_ms();
         if (due >= 0 && due < timeout) timeout = due;
         if (input_pending_esc() && timeout > 50) timeout = 50;
-        struct pollfd pf = { STDIN_FILENO, POLLIN, 0 };
-        int r = poll(&pf, 1, (int)timeout);
+        struct pollfd pfs[2] = { { STDIN_FILENO, POLLIN, 0 }, { mfd, POLLPRI, 0 } }, pf;
+        int r = poll(pfs, mfd >= 0 ? 2 : 1, (int)timeout);
+        pf = pfs[0];
+        if (r > 0 && mfd >= 0 && (pfs[1].revents & (POLLPRI | POLLERR))) {
+            const char *want = pick_root(root_arg); char buf[PATH_MAX];
+            if (!root_arg && want && (!FS.root || !realpath(want, buf) || strcmp(buf, FS.root))) {
+                if (VIEW == V_IMAGE) image_hide();
+                reader_close();
+                if (VIEW != V_MONTH) VIEW = V_DAY;
+                load_all(want, argv[0]);
+                const char *c = getenv("SANT_CARD");
+                snprintf(MSG, sizeof MSG, c && !strcmp(want, c) ? "Files card in." : "Files card out: showing the system card's files.");
+            }
+            if (!(pfs[0].revents & POLLIN)) r = 0;
+        }
         if (r < 0 && errno != EINTR) break;
         if (winch) { winch = 0; term_size(); }
         if (r > 0 && (pf.revents & (POLLHUP | POLLERR))) break;
