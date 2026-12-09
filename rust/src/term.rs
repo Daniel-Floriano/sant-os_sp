@@ -22,6 +22,8 @@ pub struct Term {
     saved: Option<libc::termios>,
     pub out: Vec<u8>,
     pending: Vec<u8>,
+    mounts: i32,             // /proc/self/mounts: poll() says when a card comes or goes
+    pub mounts_changed: bool,
 }
 
 pub const BOLD: u8 = 1;
@@ -113,7 +115,7 @@ impl Screen {
 
 impl Term {
     pub fn new() -> Term {
-        Term { saved: None, out: Vec::with_capacity(16384), pending: Vec::new() }
+        Term { saved: None, out: Vec::with_capacity(16384), pending: Vec::new(), mounts: -1, mounts_changed: false }
     }
 
     /// Like `stty -echo -icanon`: keys pressed while drawing are not echoed over the frame.
@@ -191,8 +193,19 @@ impl Term {
     }
 
     fn fill(&mut self, ms: i32) -> bool {
-        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut p, 1, ms) } <= 0 {
+        if self.mounts < 0 {
+            self.mounts = unsafe { libc::open(c"/proc/self/mounts".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        }
+        let mut p = [libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
+                     libc::pollfd { fd: self.mounts, events: libc::POLLPRI, revents: 0 }];
+        let n = if self.mounts >= 0 { 2 } else { 1 };
+        if unsafe { libc::poll(p.as_mut_ptr(), n, ms) } <= 0 {
+            return false;
+        }
+        if p[1].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+            self.mounts_changed = true;
+        }
+        if p[0].revents & libc::POLLIN == 0 {
             return false;
         }
         let mut buf = [0u8; 64];

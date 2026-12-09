@@ -46,14 +46,15 @@ const BLOCKS: [&str; 37] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View { Day, Month, Reader, Contents, Focus, Picture, Settings }
+enum View { Day, Month, Reader, Contents, Focus, Picture, Settings, Library }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ThingKind { Book, Picture, Note }
+enum ThingKind { Book, Picture, Note, Port }
 
 struct Thing {
     path: PathBuf,
     kind: ThingKind,
+    day: Option<i64>, // from a name that starts YYYY-MM-DD
     meta: bool,
     title: String,
     author: String,
@@ -88,8 +89,11 @@ pub struct App {
     w: i64, h: i64,
     y1: i64, ltop: i64, lbot: i64, ih: i64, slots: i64, lx: i64, lw: i64, px: i64, pw: i64,
     view: View,
+    home_view: View, // where B leaves a book or picture: the day view or the library
     item: usize,
     lsel: [usize; 3],
+    libsel: usize,
+    root_arg: Option<String>,
     selday: i64,
     today: i64,
     th: i32, tn: i32,
@@ -110,30 +114,61 @@ pub struct App {
     pane: Vec<(String, usize, String, char)>, // label, indent, text, style (b d n r)
 }
 
-fn by_name(v: &[PathBuf]) -> Vec<PathBuf> {
-    let mut v = v.to_vec();
-    v.sort_by(|a, b| files::base_name(a).to_lowercase().cmp(&files::base_name(b).to_lowercase()).then(a.cmp(b)));
-    v
-}
-
 impl App {
-    pub fn new(root_dir: Option<PathBuf>, root_err: String, files: Files, people: Vec<Person>) -> App {
-        let mut things = Vec::new();
-        let mut notes = files.md.clone();
-        notes.extend(files.txt.iter().cloned());
-        for (list, kind) in [(&files.epub, ThingKind::Book), (&files.pictures, ThingKind::Picture), (&notes, ThingKind::Note)] {
-            for path in by_name(list) {
-                let title = files::base_name(&path);
-                things.push(Thing { path, kind, meta: false, title, author: String::new(), err: String::new(), parts: 0, size: None });
+    pub fn new(root_arg: Option<String>, root_dir: Option<PathBuf>, root_err: String, files: Files, people: Vec<Person>) -> App {
+        let places = Places::load(root_dir.as_deref());
+        let mut a = App {
+            t: Term::new(), s: Screen::new(), w: 80, h: 24, y1: 0, ltop: 0, lbot: 0, ih: 2, slots: 1, lx: 0, lw: 24, px: 0, pw: 30,
+            view: View::Day, home_view: View::Day, item: 0, lsel: [0; 3], libsel: 0, root_arg, selday: 0, today: 0, th: 0, tn: 0,
+            msg: String::new(), help: true, quit: false, root_dir, root_err, files, people, things: Vec::new(), places, r: None,
+            pic: 0, fb: None, size_cur: 0, size_sel: 0, pane: Vec::new(),
+        };
+        a.build_things();
+        a
+    }
+
+    /// Things: books, then pictures, then notes, then games (ports), each sorted by name.
+    fn build_things(&mut self) {
+        let mut notes = self.files.md.clone();
+        notes.extend(self.files.txt.iter().cloned());
+        files::sort_by_name(&mut notes);
+        self.things.clear();
+        let f = &self.files;
+        for (list, kind) in [(&f.epub, ThingKind::Book), (&f.pictures, ThingKind::Picture), (&notes, ThingKind::Note), (&f.ports, ThingKind::Port)] {
+            for path in list.iter().cloned() {
+                let mut title = files::base_name(&path);
+                let b = title.as_bytes();
+                let mut day = None;
+                if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && (b.len() == 10 || b[10] == b'_' || b[10] == b'.')
+                    && (0..10).all(|i| i == 4 || i == 7 || b[i].is_ascii_digit()) {
+                    let (y, m, d): (i64, i64, i64) = (title[..4].parse().unwrap(), title[5..7].parse().unwrap(), title[8..10].parse().unwrap());
+                    if (1..=12).contains(&m) && d >= 1 && d <= month_len(y, m) { day = Some(days_from_civil(y, m, d)); }
+                }
+                if kind == ThingKind::Port { if let Some(i) = title.rfind('.') { title.truncate(i); } }
+                self.things.push(Thing { path, kind, day, meta: false, title, author: String::new(), err: String::new(), parts: 0, size: None });
             }
         }
-        let places = Places::load(root_dir.as_deref());
-        App {
-            t: Term::new(), s: Screen::new(), w: 80, h: 24, y1: 0, ltop: 0, lbot: 0, ih: 2, slots: 1, lx: 0, lw: 24, px: 0, pw: 30,
-            view: View::Day, item: 0, lsel: [0; 3], selday: 0, today: 0, th: 0, tn: 0, msg: String::new(), help: true,
-            quit: false, root_dir, root_err, files, people, things, places, r: None, pic: 0, fb: None,
-            size_cur: 0, size_sel: 0, pane: Vec::new(),
-        }
+    }
+
+    /// The files card went in or out: read the files again from the folder that should be shown.
+    fn follow_card(&mut self) {
+        let want = files::pick_root(self.root_arg.as_deref());
+        if self.root_arg.is_some() { return; }
+        let Some(w) = want else { return };
+        let same = std::fs::canonicalize(&w).ok().zip(self.root_dir.clone()).map_or(false, |(a, b)| a == b);
+        if same { return; }
+        if self.view == View::Picture { self.image_hide(); }
+        self.reader_close();
+        if self.view != View::Month { self.view = View::Day; }
+        let (root, err) = files::resolve_root(Some(&w));
+        self.files = root.as_deref().map(Files::scan).unwrap_or_default();
+        self.people = crate::vcf::load(&self.files.vcf);
+        self.places = Places::load(root.as_deref());
+        self.root_dir = root;
+        self.root_err = err;
+        self.build_things();
+        self.lsel = [0; 3];
+        self.msg = if std::env::var("SANT_CARD").map_or(false, |c| c == w) { "Files card in." } else { "Files card out: showing the system card's files." }.into();
     }
 
     fn put(&mut self, y: i64, x: i64, s: &str, at: u8) { self.s.put(y, x, s, at); }
@@ -298,7 +333,7 @@ impl App {
                 t.size = image::dimensions(&t.path);
                 if t.size.is_none() { t.err = "This picture could not be read.".into(); }
             }
-            ThingKind::Note => {}
+            ThingKind::Note | ThingKind::Port => {}
         }
     }
 
@@ -317,12 +352,17 @@ impl App {
                 if parts > 0 { self.pane_text("length", LABW, &format!("{} {}", parts, if parts == 1 { "part" } else { "parts" }), tw, 'n'); }
             }
             ThingKind::Picture => if let Some((pw, ph)) = size { self.pane_text("size", LABW, &format!("{} × {} pixels", pw, ph), tw, 'n') },
+            ThingKind::Port => self.pane_text("type", LABW, "game", tw, 'n'),
             ThingKind::Note => {
-                let md = files::base_name(&path).to_lowercase().contains(".md");
+                let md = path.to_string_lossy().contains(".md") || path.to_string_lossy().contains(".MD");
                 self.pane_text("type", LABW, if md { "Markdown note" } else { "text" }, tw, 'n');
             }
         }
-        if kind != ThingKind::Picture {
+        if let Some(day) = self.things[i].day {
+            let (y, m, d) = civil_from_days(day);
+            self.pane_text("day", LABW, &format!("{} {} {}", d, MONTHS[(m - 1) as usize], y), tw, 'n');
+        }
+        if kind != ThingKind::Picture && kind != ThingKind::Port {
             if let Some(p) = self.places.get(&path).filter(|p| p.chapter > 0 || p.para > 0) {
                 let s = if kind == ThingKind::Book && parts > 0 { format!("part {} of {}", p.chapter + 1, parts) } else { format!("paragraph {}", p.para + 1) };
                 self.pane_text("place", LABW, &s, tw, 'n');
@@ -331,7 +371,7 @@ impl App {
         self.pane_add("", 0, "", 'n');
         self.pane_text("file", LABW, &files::base_name(&path), tw, 'd');
         self.pane_add("", 0, "", 'n');
-        self.pane_text("", 0, if kind == ThingKind::Picture { "[A] to look" } else { "[A] to read" }, w, 'd');
+        self.pane_text("", 0, match kind { ThingKind::Picture => "[A] to look", ThingKind::Port => "[A] to play", _ => "[A] to read" }, w, 'd');
     }
 
     fn draw_pane_lines(&mut self) {
@@ -362,18 +402,30 @@ impl App {
     }
 
     // ---------- day view ----------
+    // The day view lists the things whose names start with that day; the library lists every thing.
+    fn lib(&self) -> bool { self.view == View::Library }
+
+    fn shown(&self) -> Vec<usize> {
+        (0..self.things.len()).filter(|&i| self.lib() || self.things[i].day == Some(self.selday)).collect()
+    }
+
+    fn sel(&mut self) -> &mut usize { if self.view == View::Library { &mut self.libsel } else { &mut self.lsel[self.item] } }
+
     fn list_count(&self) -> usize {
-        match self.item { PEOPLE => self.people.len(), THINGS => self.things.len(), _ => 0 }
+        if self.lib() || self.item == THINGS { return self.shown().len(); }
+        if self.item == PEOPLE { self.people.len() } else { 0 }
     }
 
     fn row_text(&mut self, i: usize) -> (String, String) {
-        if self.item == PEOPLE { return (self.people[i].name.clone(), self.people[i].sub.clone()); }
+        if self.item == PEOPLE && !self.lib() { return (self.people[i].name.clone(), self.people[i].sub.clone()); }
+        let i = self.shown()[i];
         self.thing_meta(i);
         let t = &self.things[i];
         let sub = match t.kind {
             ThingKind::Book => if t.author.is_empty() { "book".into() } else { t.author.clone() },
             ThingKind::Picture => t.size.map_or("picture".into(), |(w, h)| format!("picture, {} × {}", w, h)),
             ThingKind::Note => "note".into(),
+            ThingKind::Port => "game".into(),
         };
         (t.title.clone(), sub)
     }
@@ -381,6 +433,14 @@ impl App {
     fn draw_day(&mut self) {
         self.compute_layout();
         self.draw_frame();
+        if self.lib() {
+            let it = self.item;
+            self.item = THINGS; // the library is all things, in Things' colour
+            self.block_text(4, 4, "LIBRARY", true);
+            self.draw_list();
+            self.item = it;
+            return self.draw_msg("[A] Open  [B] Calendar  [Start] Today  [Menu] Settings", "");
+        }
         self.put(4, 4, TITLE_1, 0);
         self.put(5, 4, TITLE_2, 0);
         // The row slides: the selected item is always in the middle; nothing wraps around.
@@ -393,12 +453,18 @@ impl App {
             self.put(self.y1, x, &text, if i == self.item { REV | BOLD } else { 0 });
             self.s.color(0);
         }
+        self.draw_list();
+        self.draw_msg("[A] Open  [B] Month  [L/R] Day  [Start] Today  [Menu] Settings", "");
+    }
+
+    fn draw_list(&mut self) {
         for y in self.ltop..=self.lbot { self.put(y, self.px - 2, "│", DIM); }
         let n = self.list_count();
         let lw = (self.lw - 2).max(0) as usize;
+        let lib = self.lib();
         if n > 0 {
-            let sel = self.lsel[self.item].min(n - 1);
-            self.lsel[self.item] = sel;
+            let sel = (*self.sel()).min(n - 1);
+            *self.sel() = sel;
             // The selected row is always the top slot, so the list rises as you press Down.
             for k in 0..(self.slots as usize).min(n - sel) {
                 let (name, sub) = self.row_text(sel + k);
@@ -412,36 +478,53 @@ impl App {
             if sel > 0 { self.put(self.ltop - 1, self.lx, &format!("▲ {}", sel), DIM); }
             let below = n as i64 - sel as i64 - self.slots;
             if below > 0 { self.put(self.lbot + 1, self.lx, &format!("▼ {}", below), DIM); }
-            if self.item == PEOPLE { self.build_person_pane(sel, self.pw as usize); } else { self.build_thing_pane(sel, self.pw as usize); }
-        } else if self.item == PEOPLE || self.item == THINGS {
-            self.put(self.ltop, self.lx, if self.item == PEOPLE { "(no contacts)" } else { "(nothing yet)" }, DIM);
+            if self.item == PEOPLE && !lib { self.build_person_pane(sel, self.pw as usize); } else { let i = self.shown()[sel]; self.build_thing_pane(i, self.pw as usize); }
+        } else if self.item == PEOPLE || self.item == THINGS || lib {
+            let t = if self.item == PEOPLE && !lib { "(no contacts)" } else if lib { "(nothing yet)" } else { "(nothing this day)" };
+            self.put(self.ltop, self.lx, t, DIM);
             self.build_empty_pane(self.pw as usize);
         } else {
             self.build_info_pane(self.pw as usize);
         }
         self.draw_pane_lines();
-        self.draw_msg("[A] Open  [B] Month  [L/R] Day  [Start] Today  [Menu] Settings", "");
     }
 
     fn day_key(&mut self, k: Key) {
         let n = self.list_count();
+        let lib = self.lib();
         match k {
-            Key::Left => self.item = self.item.saturating_sub(1),
-            Key::Right => self.item = (self.item + 1).min(2),
-            Key::Down => if self.lsel[self.item] + 1 < n { self.lsel[self.item] += 1 },
-            Key::Up => self.lsel[self.item] = self.lsel[self.item].saturating_sub(1),
-            Key::Enter if n > 0 && self.item == THINGS => {
-                let i = self.lsel[THINGS];
+            Key::Left if !lib => self.item = self.item.saturating_sub(1),
+            Key::Right if !lib => self.item = (self.item + 1).min(2),
+            Key::Down => if *self.sel() + 1 < n { *self.sel() += 1 },
+            Key::Up => *self.sel() = self.sel().saturating_sub(1),
+            Key::Enter if n > 0 && (lib || self.item == THINGS) => {
+                let i = self.shown()[*self.sel()];
+                self.home_view = self.view;
                 match self.things[i].kind {
                     ThingKind::Picture => self.picture_open(i),
+                    ThingKind::Port => self.port_play(i),
                     kind => self.reader_open(i, kind == ThingKind::Book),
                 }
             }
-            Key::Enter if n > 0 => self.msg = format!("{}: full view not built yet", self.people[self.lsel[self.item]].name),
-            Key::Enter => self.msg = format!("{}: not built yet", ITEMS[self.item]),
+            Key::Enter if n > 0 => { let i = *self.sel(); self.msg = format!("{}: full view not built yet", self.people[i].name); }
+            Key::Enter if self.item == 1 => self.msg = format!("{}: not built yet", ITEMS[self.item]),
             Key::Back => self.view = View::Month,
-            k => self.day_step(k),
+            k if !lib => self.day_step(k),
+            _ => {}
         }
+    }
+
+    /// Games: a port's .sh runs through sant_play, which pauses Sant OS until the game ends.
+    fn port_play(&mut self, i: usize) {
+        use std::process::{Command, Stdio};
+        let path = self.things[i].path.clone();
+        let st = Command::new("sant_play").arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        self.msg = match st {
+            Ok(s) if s.success() => format!("Starting {}…", files::base_name(&path)),
+            Ok(s) if s.code() == Some(127) => "Games are not installed on this system.".into(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Games are not installed on this system.".into(),
+            _ => "The game could not start.".into(),
+        };
     }
 
     /// L1/R1 move a day on the home and month screens (L2/R2 are kept for the public/private switch).
@@ -513,6 +596,13 @@ impl App {
                     if r == 0 && dnum >= 1 && dnum <= mlen {
                         let today = self.selday - (d - 1) + (dnum - 1) == self.today;
                         self.put(yy, x + 1, &dnum.to_string(), if today { UNDER } else { 0 });
+                        let day = self.selday - (d - 1) + (dnum - 1);
+                        let nd = self.things.iter().filter(|t| t.day == Some(day)).count();
+                        if nd > 0 { // how many things that day: "•3"
+                            let c = format!("•{}", nd);
+                            let cx = x + 2 + dnum.to_string().len() as i64;
+                            if cx + dwidth(&c) as i64 <= x + cw { self.s.color(HUE[THINGS]); self.put(yy, cx, &c, 0); self.s.color(0); }
+                        }
                     }
                     x += cw;
                     self.put(yy, x, "│", 0);
@@ -529,7 +619,7 @@ impl App {
         for yy in y0 + 1..y1 { self.put(yy, x0, "┃", 0); self.put(yy, x1, "┃", 0); }
         self.put(y1, x0, "┗", 0); self.s.fill(y1, x0 + 1, "━", cw, 0); self.put(y1, x1, "┛", 0);
         self.put(y0 + 1, x0 + 2, &d.to_string(), BOLD); // keep the selected number bold
-        self.draw_msg("[A] Open day  [←→] Day  [↑↓] Week  [B] Year", "");
+        self.draw_msg("[A] Open day  [←→] Day  [↑↓] Week  [B] Library", "");
     }
 
     fn month_key(&mut self, k: Key) {
@@ -539,7 +629,7 @@ impl App {
             Key::Up => self.selday -= 7,
             Key::Down => self.selday += 7,
             Key::Enter => self.view = View::Day,
-            Key::Back => self.msg = "Year view: not built yet".into(),
+            Key::Back => self.view = View::Library,
             k => self.day_step(k),
         }
     }
@@ -547,7 +637,11 @@ impl App {
     // ---------- settings (the Menu button) ----------
     // Text size is foot's font size, so it only works on the kiosk display: the choice is saved in
     // $SANT_ROOT/.sant_os/settings, and Sant OS restarts in a new foot window with that size.
-    fn settings_path(&self) -> Option<PathBuf> { self.root_dir.as_ref().map(|r| r.join(".sant_os").join("settings")) }
+    /// Settings live on the system card (SANT_HOME), whichever card holds the files.
+    fn settings_dir(&self) -> Option<PathBuf> {
+        std::env::var("SANT_HOME").ok().filter(|h| !h.is_empty()).map(PathBuf::from).or_else(|| self.root_dir.clone())
+    }
+    fn settings_path(&self) -> Option<PathBuf> { self.settings_dir().map(|r| r.join(".sant_os").join("settings")) }
 
     fn settings_open(&mut self) {
         self.size_cur = 0;
@@ -582,7 +676,7 @@ impl App {
                     return;
                 }
                 if self.size_sel == self.size_cur { self.view = View::Day; return; }
-                let dir = self.root_dir.clone().unwrap_or_else(|| ".".into()).join(".sant_os");
+                let dir = self.settings_dir().unwrap_or_else(|| ".".into()).join(".sant_os");
                 let _ = std::fs::create_dir_all(&dir);
                 let saved = self.settings_path().map_or(false, |p| std::fs::write(p, format!("text_size={}\n", SIZES[self.size_sel])).is_ok());
                 let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into());
@@ -675,7 +769,7 @@ impl App {
     }
 
     fn reader_draw(&mut self) {
-        if self.r.is_none() { self.view = View::Day; return; }
+        if self.r.is_none() { self.view = self.home_view; return; }
         self.draw_frame();
         match self.view {
             View::Focus => return self.draw_focus(),
@@ -719,7 +813,7 @@ impl App {
             Key::Left | Key::PgUp if ch > 0 => self.go_part(ch - 1, 0, true),
             Key::Enter | Key::X => self.focus_start(),
             Key::Y => self.contents_open(),
-            Key::Back => { self.reader_close(); self.view = View::Day; }
+            Key::Back => { self.reader_close(); self.view = self.home_view; }
             _ => {}
         }
     }
@@ -1001,24 +1095,33 @@ impl App {
     fn picture_open(&mut self, i: usize) {
         match self.image_show(i) {
             Ok(()) => { self.pic = i; self.view = View::Picture; }
-            Err(e) => { if self.view == View::Picture { self.image_hide(); } self.msg = e.into(); self.view = View::Day; }
+            Err(e) => { if self.view == View::Picture { self.image_hide(); } self.view = self.home_view; self.msg = e.into(); }
         }
     }
 
     fn picture_key(&mut self, k: Key) {
         let step: i64 = match k { Key::Right | Key::Down | Key::PgDn => 1, Key::Left | Key::Up | Key::PgUp => -1, _ => 0 };
         if step != 0 {
-            let mut i = self.pic as i64 + step;
-            while i >= 0 && (i as usize) < self.things.len() {
-                if self.things[i as usize].kind == ThingKind::Picture {
-                    if self.image_show(i as usize).is_ok() { self.pic = i as usize; self.lsel[THINGS] = i as usize; }
+            // the next picture in the list on screen
+            let saved = self.view;
+            self.view = self.home_view;
+            let v = self.shown();
+            self.view = saved;
+            let at = v.iter().position(|&i| i == self.pic).unwrap_or(v.len()) as i64;
+            let mut i = at + step;
+            while i >= 0 && (i as usize) < v.len() {
+                if self.things[v[i as usize]].kind == ThingKind::Picture {
+                    if self.image_show(v[i as usize]).is_ok() {
+                        self.pic = v[i as usize];
+                        if self.home_view == View::Library { self.libsel = i as usize; } else { self.lsel[self.item] = i as usize; }
+                    }
                     break;
                 }
                 i += step;
             }
             return;
         }
-        if matches!(k, Key::Back | Key::Enter) { self.image_hide(); self.view = View::Day; }
+        if matches!(k, Key::Back | Key::Enter) { self.image_hide(); self.view = self.home_view; }
     }
 
     // ---------- the main loop ----------
@@ -1029,7 +1132,7 @@ impl App {
         self.h = self.s.h;
         self.s.clear();
         match self.view {
-            View::Day => self.draw_day(),
+            View::Day | View::Library => self.draw_day(),
             View::Month => self.draw_month(),
             View::Settings => self.draw_settings(),
             _ => self.reader_draw(),
@@ -1051,7 +1154,7 @@ impl App {
                 self.selday = self.today;
             }
             _ => match self.view {
-                View::Day => self.day_key(k),
+                View::Day | View::Library => self.day_key(k),
                 View::Month => self.month_key(k),
                 View::Picture => self.picture_key(if k == Key::Quit { Key::Back } else { k }),
                 View::Settings => self.settings_key(k),
@@ -1067,7 +1170,9 @@ impl App {
         self.draw();
         while !self.quit && !QUIT.load(Ordering::Relaxed) {
             let wait = self.reader_due().map_or(1000, |d| d.as_millis().min(1000) as i32); // keep the clock current
-            if let Some(Some(k)) = self.t.key(wait) {
+            let key = self.t.key(wait);
+            if std::mem::take(&mut self.t.mounts_changed) { self.follow_card(); }
+            if let Some(Some(k)) = key {
                 self.handle_key(k);
             }
             RESIZED.store(false, Ordering::Relaxed);

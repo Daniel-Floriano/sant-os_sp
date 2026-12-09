@@ -3,13 +3,13 @@
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind { Vcf, Ics, Csv, Md, Txt, Mkv, Flac, Ffv1, Epub, Picture }
+pub enum Kind { Vcf, Ics, Csv, Md, Txt, Mkv, Flac, Ffv1, Epub, Picture, Port }
 
 #[derive(Default)]
 pub struct Files {
     pub vcf: Vec<PathBuf>, pub ics: Vec<PathBuf>, pub csv: Vec<PathBuf>, pub md: Vec<PathBuf>,
     pub txt: Vec<PathBuf>, pub mkv: Vec<PathBuf>, pub flac: Vec<PathBuf>, pub ffv1: Vec<PathBuf>,
-    pub epub: Vec<PathBuf>, pub pictures: Vec<PathBuf>,
+    pub epub: Vec<PathBuf>, pub pictures: Vec<PathBuf>, pub ports: Vec<PathBuf>,
 }
 
 pub fn kind_of(p: &Path) -> Option<Kind> {
@@ -17,40 +17,85 @@ pub fn kind_of(p: &Path) -> Option<Kind> {
     Some(match e.as_str() {
         "vcf" => Kind::Vcf, "ics" => Kind::Ics, "csv" => Kind::Csv, "md" => Kind::Md,
         "txt" => Kind::Txt, "mkv" => Kind::Mkv, "flac" => Kind::Flac, "ffv1" => Kind::Ffv1,
-        "epub" => Kind::Epub,
+        "epub" => Kind::Epub, "sh" => Kind::Port,
         "png" | "jpg" | "jpeg" | "gif" | "bmp" => Kind::Picture,
         _ => return None,
     })
 }
 
+/// Sorted by file name, ignoring ASCII case, then by path (like strcasecmp in the C version).
+pub fn sort_by_name(v: &mut [PathBuf]) {
+    v.sort_by(|a, b| base_name(a).to_ascii_lowercase().cmp(&base_name(b).to_ascii_lowercase()).then(a.cmp(b)));
+}
+
 impl Files {
-    /// Every file under the folder, skipping files whose name starts with a dot (._junk, .DS_Store).
+    /// Every file under the folder, skipping names that start with a dot (._junk, .DS_Store, .sant_os).
+    /// A port's .sh counts only at the top; a port's own folder and PortMaster hold game data, not files.
     pub fn scan(root: &Path) -> Files {
         let mut f = Files::default();
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
+        let mut stack = vec![(root.to_path_buf(), 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 12 { continue; }
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
+            let entries: Vec<_> = rd.flatten().collect();
+            let names: Vec<String> = entries.iter().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
+            for e in &entries {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') { continue; }
                 let p = e.path();
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_dir() {
-                    stack.push(p);
+                if p.is_dir() {
+                    let low = name.to_ascii_lowercase();
+                    if low != "portmaster" && !names.contains(&format!("{}.sh", low)) { stack.push((p, depth + 1)); }
                     continue;
                 }
-                if !(ft.is_file() || (ft.is_symlink() && p.is_file())) { continue; }
-                if e.file_name().to_string_lossy().starts_with('.') { continue; }
+                if !p.is_file() { continue; }
                 let v = match kind_of(&p) {
                     Some(Kind::Vcf) => &mut f.vcf, Some(Kind::Ics) => &mut f.ics, Some(Kind::Csv) => &mut f.csv,
                     Some(Kind::Md) => &mut f.md, Some(Kind::Txt) => &mut f.txt, Some(Kind::Mkv) => &mut f.mkv,
                     Some(Kind::Flac) => &mut f.flac, Some(Kind::Ffv1) => &mut f.ffv1,
                     Some(Kind::Epub) => &mut f.epub, Some(Kind::Picture) => &mut f.pictures,
-                    None => continue,
+                    Some(Kind::Port) if depth == 0 => &mut f.ports,
+                    _ => continue,
                 };
                 v.push(p);
             }
         }
+        for v in [&mut f.vcf, &mut f.ics, &mut f.csv, &mut f.md, &mut f.txt, &mut f.mkv, &mut f.flac, &mut f.ffv1, &mut f.epub, &mut f.pictures, &mut f.ports] {
+            sort_by_name(v);
+        }
         f
     }
+}
+
+fn env(k: &str) -> Option<String> { std::env::var(k).ok().filter(|s| !s.is_empty()) }
+
+fn mounted(dir: &str) -> bool {
+    std::fs::read_to_string("/proc/self/mounts").map_or(false, |m| m.lines().any(|l| l.split(' ').nth(1) == Some(dir)))
+}
+
+/// Which folder to read: the one asked for, else the files card (SANT_CARD) when it is mounted,
+/// else the system card's folder (SANT_HOME); None means SANT_ROOT and then the usual places.
+pub fn pick_root(arg: Option<&str>) -> Option<String> {
+    if let Some(a) = arg { return Some(a.into()); }
+    if let Some(c) = env("SANT_CARD").filter(|c| mounted(c)) { return Some(c); }
+    env("SANT_HOME")
+}
+
+/// The folder (made absolute, links resolved) or why there is none.
+pub fn resolve_root(want: Option<&str>) -> (Option<PathBuf>, String) {
+    let want = want.map(String::from).or_else(|| env("SANT_ROOT"));
+    if let Some(w) = want {
+        // asked for a folder: use exactly that one
+        return match std::fs::canonicalize(&w).ok().filter(|p| p.is_dir()) {
+            Some(p) => (Some(p), String::new()),
+            None => (None, format!("Folder not found: {}", w)),
+        };
+    }
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    let home = PathBuf::from(env("HOME").unwrap_or_default());
+    let root = [here.join("sample"), here.join("sample-files"), home.join("sant-files")].into_iter()
+        .find(|p| p.is_dir()).and_then(|p| std::fs::canonicalize(p).ok());
+    (root, String::new())
 }
 
 pub fn base_name(p: &Path) -> String {

@@ -1,6 +1,6 @@
 [package]
 name = "sant_os"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Sant OS: a text-first, time and person centred launcher for the RG35XX SP (Rust version)"
 license = "MIT"
