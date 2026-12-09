@@ -5,12 +5,14 @@
 # SDL3 with KMS/DRM and ALSA only, sound, nix-ld (so the ports' prebuilt Linux programs can find
 # their libraries on NixOS), and the sant_play launcher. Everything else lives on the files card:
 #
-#   <card>/ports/PortMaster/      PortMaster itself (from its release zip), with its runtimes in libs/
-#   <card>/ports/<game>.sh        a port's launch script, and its folder <card>/ports/<game>/
+# Everything sits at the card's root (Daniel's layout):
+#   <card>/PortMaster/            PortMaster itself (from its release zip), with its runtimes in libs/
+#   <card>/<game>.sh              a port's launch script, and its folder <card>/<game>/
+# PortMaster expects /roms/ports/..., so /roms/ports is linked to the card's root.
 #
-# sant_play <card>/ports/<game>.sh pauses Sant OS and its button-to-keys service, runs the port as
+# sant_play <card>/<game>.sh pauses Sant OS and its button-to-keys service, runs the port as
 # root straight on the screen through the GPU, and brings Sant OS back when the game quits
-# (Select + Start quits most ports). Each run's output goes to <card>/ports/sant_play.log.
+# (Select + Start quits most ports). Each run's output goes to <card>/.sant_os/sant_play.log.
 { config, lib, pkgs, ... }:
 
 let
@@ -33,7 +35,7 @@ let
   # What player runs (from Sant OS's files view): asks the root service below to start the port.
   sant_play = pkgs.writeShellScriptBin "sant_play" ''
     set -eu
-    script=$(${pkgs.coreutils}/bin/realpath -e -- "''${1:?usage: sant_play <card>/ports/<game>.sh}")
+    script=$(${pkgs.coreutils}/bin/realpath -e -- "''${1:?usage: sant_play <card>/<game>.sh}")
     echo "$script" > /run/sant_play/request.new
     mv /run/sant_play/request.new /run/sant_play/request
   '';
@@ -48,16 +50,18 @@ let
 
     . /etc/sant_os/root.sh                      # SANT_ROOT: the TF2 files card, else the system card
     case "$script" in
-      "$SANT_ROOT"/ports/*.sh) ;;
-      *) echo "sant_play: not a port in $SANT_ROOT/ports: $script" >&2; exit 1 ;;
+      "$SANT_ROOT"/*/*) echo "sant_play: ports go at the card's root: $script" >&2; exit 1 ;;
+      "$SANT_ROOT"/*.sh) ;;
+      *) echo "sant_play: not a port on the files card: $script" >&2; exit 1 ;;
     esac
     [ -f "$script" ] || { echo "sant_play: no such file: $script" >&2; exit 1; }
-    log="$SANT_ROOT/ports/sant_play.log"
+    mkdir -p "$SANT_ROOT/.sant_os"; log="$SANT_ROOT/.sant_os/sant_play.log"
 
-    # PortMaster's paths: /roms/ports/<game> and /roms/ports/PortMaster, on the files card.
-    ln -sfn "$SANT_ROOT" /roms
-    if [ -d "$SANT_ROOT/ports/PortMaster" ]; then
-      cp -f ${../pkgs/sant_play/mod_sant_os.txt} "$SANT_ROOT/ports/PortMaster/mod_sant_os.txt"
+    # PortMaster's paths /roms/ports/<game> and /roms/ports/PortMaster are the card's root.
+    [ -L /roms ] && rm -f /roms
+    mkdir -p /roms && ln -sfn "$SANT_ROOT" /roms/ports
+    if [ -d "$SANT_ROOT/PortMaster" ]; then
+      cp -f ${../pkgs/sant_play/mod_sant_os.txt} "$SANT_ROOT/PortMaster/mod_sant_os.txt"
     fi
 
     # Pause Sant OS: the game gets the screen, the GPU and the buttons to itself.
