@@ -11,12 +11,12 @@ Runs on the Mac, not on the handheld. Python 3 standard library only.
 The files card goes in the handheld's second slot (TF2); its whole root is Sant OS's files folder.
 --sync finds it by the .sant_os folder Sant OS leaves on it (put one there yourself on a new card:
 mkdir /Volumes/NAME/.sant_os), else uses the old /Volumes/SANT_OS/sant-files.
-It only adds files: it never renames, changes or deletes anything on the card, never touches
+It only adds files, at the card's root: it never renames, changes or deletes anything on the card, never touches
 .sant_os (reading places are kept by path) or ports/ (PortMaster), and copies bytes only, so no ._ files are made.
 
 Folders, under ~/sant_os (or --base):
     inbox/      drop new files here
-    library/    named copies, in folders (the same layout goes onto the card)
+    library/    named copies, all in one folder (they go onto the card's root just the same)
     review/     files it could not name with confidence, left for you, with review/why.txt
     originals/  every original, untouched, after its copy is filed
     sant_inbox.log   one line per file: time, original, where it went
@@ -30,7 +30,6 @@ import datetime, glob, os, re, shutil, struct, subprocess, sys, tempfile, zipfil
 import naming
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KEEP_OFF = ("ports",)                      # card folders that belong to something else (PortMaster): never written
 OLD_CARD = "/Volumes/SANT_OS/sant-files"   # the system card's files folder (old layout)
 
 
@@ -205,18 +204,18 @@ def file_all(base, go):
     for f in names:
         p = os.path.join(inbox, f)
         info = read(p)
-        folder, name = naming.decide(info) if "error" not in info else (None, "could not read: " + info["error"])
+        name, why = naming.decide(info) if "error" not in info else (None, "could not read: " + info["error"])
         now = datetime.datetime.now().isoformat(timespec="seconds")
-        if folder:
-            dest = put(p, os.path.join(base, "library", folder, name), go)
+        if name:
+            dest = put(p, os.path.join(base, "library", name), go)
             put(p, os.path.join(base, "originals", f), go, move=True)
             line = "%s\t%s\tfiled\t%s" % (now, f, os.path.relpath(dest, base))
         else:
             dest = put(p, os.path.join(base, "review", f), go, move=True)
-            line = "%s\t%s\treview\t%s" % (now, f, name)
+            line = "%s\t%s\treview\t%s" % (now, f, why)
             if go:
                 with open(os.path.join(base, "review", "why.txt"), "a") as w:
-                    w.write("%s\t%s\n" % (os.path.basename(dest), name))
+                    w.write("%s\t%s\n" % (os.path.basename(dest), why))
         print(("" if go else "would: ") + line.split("\t", 1)[1].replace("\t", "  "))
         if go:
             with open(log, "a") as w:
@@ -226,25 +225,24 @@ def file_all(base, go):
 
 
 def sync(base, card, go):
-    """Copy library files that are not on the card yet. Nothing on the card is changed or deleted."""
+    """Copy library files that are not on the card yet, to the card's root. Nothing on the card is
+    changed or deleted, and its folders (.sant_os, ports/) are never entered."""
     lib = os.path.join(base, "library")
     if not os.path.isdir(card):
         sys.exit("Card not found at %s (is it in the Mac? Name it with --card /Volumes/NAME)" % card)
     n = 0
-    for d, dirs, files in os.walk(lib):
-        dirs[:] = [x for x in dirs if not x.startswith(".") and not (d == lib and x.lower() in KEEP_OFF)]
-        for f in files:
-            if f.startswith("."):
-                continue
-            src = os.path.join(d, f)
-            dest = os.path.join(card, os.path.relpath(src, lib))
-            if os.path.exists(dest):
-                continue
-            print(("copy " if go else "would copy ") + os.path.relpath(src, lib))
-            if go:
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.copyfile(src, dest)        # FAT has no Mac metadata: copy the bytes only
-            n += 1
+    for f in sorted(os.listdir(lib)) if os.path.isdir(lib) else []:
+        src, dest = os.path.join(lib, f), os.path.join(card, f)
+        if f.startswith(".") or not os.path.isfile(src):
+            continue
+        if os.path.exists(dest):
+            if os.path.getsize(dest) != os.path.getsize(src):
+                print("left alone: %s (a different file with this name is already on the card)" % f)
+            continue
+        print(("copy " if go else "would copy ") + f)
+        if go:
+            shutil.copyfile(src, dest)            # FAT has no Mac metadata: copy the bytes only
+        n += 1
     print("Card: " + card)
     print("%d new file%s for the card." % (n, "" if n == 1 else "s") + ("" if go or not n else " Run again with --go to copy."))
 

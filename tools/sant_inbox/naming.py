@@ -1,7 +1,8 @@
 """naming.py: the naming convention, in one place.
 
-sant_inbox.py reads a file and hands decide() what it found. decide() answers with the folder and
-the new name, or with None and a reason, which sends the file to review. Change only this file to
+sant_inbox.py reads a file and hands decide() what it found. decide() answers with the new name,
+or with None and a reason, which sends the file to review. Every file sits at the card's root (no
+folders), so the name alone has to say what the file is and keep it unique. Change only this file to
 change the convention.
 
 THESE RULES ARE PLACEHOLDERS until Daniel's handoff file from the renaming project replaces them.
@@ -12,7 +13,8 @@ What the app needs (from c/files.c and rust/src/files.rs, both versions alike):
     People = .vcf, Things = .epub (books), .png .jpg .jpeg .gif .bmp (pictures), .md .txt (notes).
     .ics .csv .mkv .flac .ffv1 are counted but not shown yet. Places is not built yet.
     PDF, DOCX and the rest are not shown at all.
-  - Folders are only for you: the app ignores them. Names starting with a dot are skipped.
+  - The app ignores folders, and on the files card everything sits at the root, so the name alone
+    tells files apart. Names starting with a dot are skipped.
   - Lists are sorted by file name, case ignored, and notes and pictures show the name without its
     extension as the title. Books show the title inside the EPUB, not the file name.
   - The card is FAT, so : * ? " < > | \\ are not allowed in names.
@@ -24,14 +26,7 @@ title, author, date ("2026-12-09" or ""), text (first part of the text, or OCR),
 """
 import re
 
-FOLDERS = {                      # kind -> folder under the library (the app ignores folders)
-    "person": "people",
-    "event": "days",
-    "book": "things/books",
-    "picture": "things/pictures",
-    "note": "things/notes",
-    "document": "things/documents",
-}
+KINDS = ("person", "event", "book", "picture", "note", "document")   # kinds it names; the rest go to review
 
 
 def clean(s, n=60):
@@ -49,8 +44,7 @@ def first_line(text):
 
 
 def decide(info):
-    folder = FOLDERS.get(info["kind"])
-    if not folder:
+    if info["kind"] not in KINDS:
         return None, "not a kind Sant OS knows"
     title = info["title"] or first_line(info["text"])
     date = info["date"]
@@ -73,4 +67,4 @@ def decide(info):
     name = "_".join(p for p in parts if p)
     if not name:
         return None, "nothing to name it by"
-    return folder, name + info["ext"]
+    return name + info["ext"], ""
