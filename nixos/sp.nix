@@ -1,5 +1,5 @@
 # NixOS for the Anbernic RG35XX SP: boots to Sant OS on the built-in screen, driven by the buttons.
-# Deliberately minimal: no network, no audio, no suspend. Just boot, display, buttons, Sant OS.
+# Deliberately minimal: the network is off until asked for, and goes only through the VPN. Just boot, display, buttons, Sant OS.
 { config, lib, pkgs, modulesPath, rocknix, uboot-src, linux-src, ... }:
 
 let
@@ -23,13 +23,18 @@ let
 
   toplevel = config.system.build.toplevel;
 
+  # FAT has no "executable" mark, so the mount decides it for every file. With games on, files are
+  # executable, as the games' programs on the cards need to be; otherwise nothing there can run.
+  fmask = if config.sant_os.games.enable then "fmask=0022" else "fmask=0133";
+
   # Written to the SD card's FAT partition (readable on a Mac or PC) a few times after boot. If the
   # screen stays black but Linux is running, these files say why. See FLASH-AND-BOOT.md.
   bootlog = pkgs.writeShellScript "sant_os-bootlog" ''
     d=/boot/firmware
     mountpoint -q "$d" || exit 0
-    for delay in 0 20 60 120; do
+    for delay in 15 60 120; do      # not at 0 s: the SD card is busy booting then
       sleep "$delay"
+      [ "$delay" = 15 ] && ${batteryLog} boot
       dmesg > "$d/dmesg.txt" 2>&1
       cat /proc/bus/input/devices > "$d/input-devices.txt" 2>&1
       {
@@ -39,6 +44,9 @@ let
         echo; echo "--- block devices ---"; lsblk 2>&1
         echo; echo "--- memory ---"; free -m 2>&1
         echo; echo "--- failed units ---"; systemctl --failed --no-pager 2>&1
+        echo; echo "--- boot time ---"; systemd-analyze 2>&1
+        echo; echo "--- slowest units ---"; systemd-analyze blame --no-pager 2>&1 | head -25
+        echo; echo "--- what Sant OS waited for ---"; systemd-analyze critical-chain --no-pager cage-tty1.service 2>&1
       } > "$d/system-info.txt"
       if [ -r /proc/config.gz ]; then zcat /proc/config.gz > "$d/kernel-config.txt"; fi
       journalctl -b --no-pager > "$d/journal.txt" 2>&1
@@ -47,6 +55,23 @@ let
   '';
 
   mkimage = "${pkgs.buildPackages.ubootTools}/bin/mkimage";
+
+  # The volume keys (through sant-pad): every playback volume on the sound card, 5% a press.
+  santVolume = pkgs.writeShellScriptBin "sant-volume" ''
+    step=5%+; [ "$1" = down ] && step=5%-
+    ${pkgs.alsa-utils}/bin/amixer -c 0 scontrols | ${pkgs.gnused}/bin/sed -n "s/^Simple mixer control '\(.*\)',\([0-9]*\)$/\1,\2/p" |
+      while IFS= read -r ctl; do
+        case $(${pkgs.alsa-utils}/bin/amixer -c 0 sget "$ctl" 2>/dev/null) in
+          *pvolume*) ${pkgs.alsa-utils}/bin/amixer -q -c 0 sset "$ctl" "$step" unmute 2>/dev/null || ${pkgs.alsa-utils}/bin/amixer -q -c 0 sset "$ctl" "$step" ;;
+        esac
+      done
+  '';
+
+  batteryLog = pkgs.writeShellScript "sant_os-battery-log" ''
+    cap=; for b in /sys/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && cap=$(cat $b/capacity) st=$(cat $b/status); done
+    echo "$(${pkgs.coreutils}/bin/date '+%F %T') $1 battery=''${cap:-?}% ''${st:-} sleep=$(cat /sys/power/mem_sleep 2>/dev/null)" >> /boot/firmware/battery-log.txt
+    sync
+  '';
 
   # ROCKNIX ships one device tree per panel revision of the SP. Default is the original panel;
   # an empty file named "panel-v2" on the SD card's FAT partition selects the v2 panel.
@@ -69,19 +94,26 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ./games.nix ./network.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
   networking.hostName = "sant_os";
 
-  # ---- network: off unless sant_os.network.enable = true -----------------------------------
+  # Native games (games.nix): ports run as they come, from a .sh at the files card's root.
+  sant_os.games.enable = true;
+
+  # Networking (network.nix): Wi-Fi off until asked for, everything out through the VPN or not at all.
+  sant_os.network.enable = true;
+
+  # ---- network: off unless sant_os.network.enable = true (then see network.nix) -------------
   # Offline like firmware: no DHCP client, no Wi-Fi, and the Wi-Fi drivers are kept from loading.
-  # The kernel still has its network support, so this one option turns it all back on.
-  networking.useDHCP = config.sant_os.network.enable;
-  networking.dhcpcd.enable = config.sant_os.network.enable;
-  networking.wireless.enable = config.sant_os.network.enable;
-  networking.firewall.enable = config.sant_os.network.enable;
+  # With the switch on, network.nix brings Wi-Fi (iwd, which does its own DHCP), the VPN with its
+  # kill switch (its own nftables rules, in place of NixOS's firewall) and ad blocking.
+  networking.useDHCP = false;
+  networking.dhcpcd.enable = false;
+  networking.wireless.enable = false;
+  networking.firewall.enable = false;
   boot.blacklistedKernelModules = lib.mkIf (!config.sant_os.network.enable)
     [ "rtw88_8821cs" "rtw88_8821c" "rtw88_sdio" "rtw88_core" "bluetooth" "btusb" "hci_uart" ];
 
@@ -100,8 +132,10 @@ in
     # Splash: the "Sant OS" logo, drawn once in the middle of the screen until Sant OS starts.
     "fbcon=logo-count:1"
     "fbcon=logo-pos:center"
+    "vt.global_cursor_default=0"        # no blinking "_" on the screen while it boots
   ];
   boot.consoleLogLevel = 3;             # errors only on the screen
+  systemd.services.systemd-udev-settle.enable = false;   # nothing here needs to wait for every device
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = true;   # fallback boot path (see README)
   boot.initrd.includeDefaultModules = false;                # everything needed is built into the kernel
@@ -110,30 +144,38 @@ in
   boot.initrd.availableKernelModules = lib.mkForce [ ];
   boot.initrd.kernelModules = lib.mkForce [ ];
 
-  # Checkpoint 2: as soon as the SD card's FAT partition appears inside the initrd (so the kernel
-  # started and the SD card driver works), write the kernel log to it, a few times, while the rest
-  # of the boot goes on. If checkpoint-1 exists but this does not, the kernel or SD card is the problem.
-  boot.initrd.supportedFilesystems.vfat = true;
-  boot.initrd.systemd.extraBin.dmesg = "${pkgs.util-linux}/bin/dmesg";
-  boot.initrd.systemd.services.sant_os-checkpoint = {
-    description = "Sant OS: write the early kernel log to the SD card";
-    wantedBy = [ "initrd.target" ];
-    requires = [ "dev-disk-by\\x2dlabel-SANT_OS.device" ];
-    after = [ "dev-disk-by\\x2dlabel-SANT_OS.device" ];
-    unitConfig.DefaultDependencies = false;
-    serviceConfig.Type = "simple";
+  # ---- boot time (system-info.txt, Dec 2026: 1.5 s kernel + 9.7 s initrd + 11.4 s to the kiosk) ----
+  # The early-boot checkpoint (the FAT log written from the initrd) is gone: the kernel and SD card
+  # are known to work, and it put the FAT driver and tools in the initrd. The root filesystem is not
+  # fsck'd at every boot: ext4 replays its own journal when mounted (fsck took 2 s on every boot,
+  # since the handheld is usually switched off without a shutdown).
+  fileSystems."/".noCheck = true;
+  # Offline: no clock sync, no DNS setup, and none of the daemons a server needs.
+  networking.resolvconf.enable = config.sant_os.network.enable;
+  services.timesyncd.enable = config.sant_os.network.enable;
+  services.nscd.enable = false;
+  system.nssModules = lib.mkForce [ ];
+  systemd.oomd.enable = false;
+  services.logrotate.enable = false;
+  # NixOS's own "grow the root partition" fails here (it misreads the partition number); this one
+  # runs once on the first boot, after Sant OS is up.
+  sdImage.expandOnBoot = false;
+  systemd.services.sant_os-grow-root = {
+    description = "Sant OS: grow the root partition to fill the SD card (first boot only)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "cage-tty1.service" "local-fs.target" ];
+    unitConfig.ConditionPathExists = "!/var/lib/sant_os/root-grown";
+    path = [ pkgs.util-linux pkgs.e2fsprogs pkgs.coreutils ];
+    serviceConfig = { Type = "oneshot"; Nice = 10; };
     script = ''
-      d=/run/sant_os-fat
-      mkdir -p $d
-      for delay in 0 15 30 60 120; do
-        sleep $delay
-        if mount -t vfat /dev/disk/by-label/SANT_OS $d; then
-          dmesg > $d/checkpoint-2-initrd-dmesg.txt 2>&1
-          journalctl -b --no-pager > $d/checkpoint-2-initrd-journal.txt 2>&1
-          sync
-          umount $d
-        fi
-      done
+      part=$(readlink -f "$(findmnt -n -o SOURCE /)")
+      name=$(basename "$part")
+      num=$(cat /sys/class/block/$name/partition)
+      disk=/dev/$(basename "$(readlink -f /sys/class/block/$name/..)")
+      echo ",+," | sfdisk -N"$num" --no-reread "$disk"
+      partx -u "$disk"
+      resize2fs "$part"
+      mkdir -p /var/lib/sant_os && touch /var/lib/sant_os/root-grown
     '';
   };
 
@@ -143,7 +185,9 @@ in
   # ---- the screen: an 80x30 text console -------------------------------------------------
   # OpenDyslexic Mono (Daniel's choice), 8x16 so the screen stays 80x30.
   console = {
-    earlySetup = false;
+    # Console display: load the font in the initrd, so no text is ever drawn as "?". The kiosk
+    # covers the console, so it skips this (2.6 s in the initrd on the handheld).
+    earlySetup = config.sant_os.display == "console";
     keyMap = "us";
     font = "${fonts}/share/consolefonts/opendyslexic-mono-8x16.psf";
   };
@@ -152,6 +196,8 @@ in
   # ---- users and auto-start --------------------------------------------------------------
   users.users.player = {
     isNormalUser = true;
+    uid = 1000;                             # fixed, so the SD cards can be mounted as player's
+    group = "users";
     extraGroups = [ "wheel" "input" "video" ];
     initialPassword = "";
   };
@@ -165,27 +211,48 @@ in
   services.getty.extraArgs = [ "--noissue" "--nohostname" "--nohints" ];
   users.motd = "";
 
-  environment.systemPackages = [ santOs santPad pkgs.nano ];
+  environment.systemPackages = [ santOs santPad santVolume ] ++ lib.optional (!config.sant_os.trim.enable) pkgs.nano;
   environment.defaultPackages = lib.mkForce [ ];
   documentation.enable = false;
 
   # Sant OS on the main screen. Quitting it (q) drops to a shell.
   programs.bash.loginShellInit = lib.mkIf (config.sant_os.display == "console") ''
     if [ "$(tty)" = /dev/tty1 ]; then
-      export SANT_ROOT=/boot/firmware/sant-files
+      . /etc/sant_os/root.sh
       sant_os
     fi
   '';
 
   # The buttons become keyboard keys.
   # --log records every button press (with its real event code) in button-log.txt on the FAT partition.
+  # ---- battery and sleep ---------------------------------------------------------------
+  # Closing the lid or a short press of the power button puts the handheld to sleep; holding the
+  # power button switches it off. sant-pad also puts it to sleep after 10 minutes with no button
+  # pressed (not while focus mode plays, or while a game runs: sant-pad is stopped then).
+  services.logind.settings.Login = {
+    HandleLidSwitch = "suspend";
+    HandleLidSwitchExternalPower = "suspend";
+    HandlePowerKey = "suspend";
+    HandlePowerKeyLongPress = "poweroff";
+  };
+  # battery-log.txt on the FAT partition: the battery level at every sleep and wake, so standby
+  # drain can be measured (percent lost per hour asleep).
+  systemd.services.sant_os-sleep-log = {
+    description = "Sant OS: note the battery level at sleep and wake";
+    wantedBy = [ "sleep.target" ];
+    before = [ "sleep.target" ];
+    unitConfig.StopWhenUnneeded = true;
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${batteryLog} sleep"; ExecStop = "${batteryLog} wake"; };
+  };
+
   systemd.services.sant-pad = {
     description = "Sant OS: gamepad buttons as keyboard keys";
     wantedBy = [ "multi-user.target" ];
     wants = [ "boot-firmware.mount" ];
     after = [ "boot-firmware.mount" ];
     serviceConfig = {
-      ExecStart = "${santPad}/bin/sant-pad --log /boot/firmware/button-log.txt";
+      ExecStart = "${santPad}/bin/sant-pad --idle-suspend 600 --log /boot/firmware/button-log.txt";
+      Environment = [ "SANT_VOLUME=${santVolume}/bin/sant-volume" "SANT_AWAKE=/run/user/1000/sant_os-awake" ];
       Restart = "always";
       RestartSec = 2;
     };
@@ -206,7 +273,30 @@ in
   # ---- the SD card -----------------------------------------------------------------------
   # Partition 1 is FAT so you can read and write it from a Mac or PC: boot files, plus a
   # "sant-files" folder for your own files (that is Sant OS's root folder on the device).
-  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "fmask=0133" "dmask=0022" ];
+  # Mounted as player's, so Sant OS can save its settings and reading places there.
+  fileSystems."/boot/firmware".noCheck = true;  # no fsck of the FAT partition at every boot
+  fileSystems."/boot/firmware".options = lib.mkForce [ "nofail" "uid=1000" "gid=100" fmask "dmask=0022" ];
+
+  # The files card: a FAT32 or exFAT card in the second slot (TF2). Its whole card is Sant OS's
+  # files folder; Sant OS keeps its state in a hidden ".sant_os" folder there. Without a card,
+  # Sant OS uses the "sant-files" folder on the system card. A card put in after boot is mounted
+  # too (the udev rule); restart Sant OS (Menu, or quit) to switch to it.
+  fileSystems."/media/sant_files" = {
+    device = "/dev/disk/by-path/platform-4022000.mmc-part1";
+    fsType = "auto";
+    options = [ "nofail" "x-systemd.device-timeout=3s" "uid=1000" "gid=100" fmask "dmask=0022"
+                "iocharset=utf8" "noatime" ];
+  };
+  services.udev.extraRules = ''
+    SUBSYSTEM=="block", ENV{ID_PATH}=="platform-4022000.mmc", ENV{ID_PART_ENTRY_NUMBER}=="1", ENV{SYSTEMD_WANTS}+="media-sant_files.mount"
+  '';
+  environment.etc."sant_os/root.sh".text = ''
+    if grep -q " /media/sant_files " /proc/mounts; then SANT_ROOT=/media/sant_files
+    else SANT_ROOT=/boot/firmware/sant-files; fi
+    # Sant OS itself follows the card in and out while it runs (SANT_CARD), and keeps its
+    # settings on the system card (SANT_HOME), whichever card holds the files.
+    export SANT_ROOT SANT_CARD=/media/sant_files SANT_HOME=/boot/firmware/sant-files
+  '';
 
   image.baseName = "sant_os-rg35xx-sp";
 

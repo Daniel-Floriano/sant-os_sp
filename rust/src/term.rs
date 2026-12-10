@@ -15,18 +15,108 @@ extern "C" fn on_quit(_: libc::c_int) {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
-    Up, Down, Left, Right, Enter, Back, PgUp, PgDn, Home, Char(char),
+    Up, Down, Left, Right, Enter, Back, PgUp, PgDn, Home, X, Y, Select, Menu, Quit, Char(char),
 }
 
 pub struct Term {
     saved: Option<libc::termios>,
     pub out: Vec<u8>,
     pending: Vec<u8>,
+    mounts: i32,             // /proc/self/mounts: poll() says when a card comes or goes
+    pub mounts_changed: bool,
+}
+
+pub const BOLD: u8 = 1;
+pub const DIM: u8 = 2;
+pub const UNDER: u8 = 4;
+pub const REV: u8 = 8;
+
+/// A grid of cells. Each frame is drawn into it from scratch, and only the cells that changed
+/// since the last frame are written out (the same diff renderer as the C version).
+pub struct Screen {
+    pub w: i64,
+    pub h: i64,
+    cur: Vec<(char, u8, u32)>, // '\0' = the right half of a wide character; colour 0 = default, else 0x1rrggbb
+    prev: Vec<(char, u8, u32)>,
+    pen: u32,
+}
+
+impl Screen {
+    pub fn new() -> Screen { Screen { w: 0, h: 0, cur: Vec::new(), prev: Vec::new(), pen: 0 } }
+
+    /// Follow the terminal's size; a new size clears the terminal and redraws every cell.
+    pub fn resize(&mut self, t: &mut Term) {
+        let (h, w) = Term::size();
+        if w as i64 != self.w || h as i64 != self.h || self.cur.is_empty() {
+            self.w = w as i64;
+            self.h = h as i64;
+            self.cur = vec![(' ', 0, 0); w * h];
+            t.s("\x1b[0m\x1b[2J");
+            self.invalidate();
+        }
+    }
+
+    pub fn invalidate(&mut self) { self.prev = vec![('\u{ffff}', 0xff, u32::MAX); self.cur.len()]; }
+    pub fn clear(&mut self) { self.pen = 0; self.cur.iter_mut().for_each(|c| *c = (' ', 0, 0)); }
+    /// Text colour (0xrrggbb) for the next puts; 0 = the terminal's own.
+    pub fn color(&mut self, rgb: u32) { self.pen = if rgb != 0 { 0x1000000 | (rgb & 0xffffff) } else { 0 }; }
+
+    pub fn put(&mut self, y: i64, mut x: i64, s: &str, at: u8) {
+        if y < 0 || y >= self.h { return; }
+        let row = (y * self.w) as usize;
+        for c in s.chars() {
+            let cw = crate::text::cwidth(c) as i64;
+            if cw == 0 { continue; }
+            if x >= 0 && x + cw <= self.w {
+                let i = row + x as usize;
+                if x > 0 && self.cur[i].0 == '\0' { self.cur[i - 1].0 = ' '; }
+                self.cur[i] = (c, at, self.pen);
+                if cw == 2 { self.cur[i + 1] = ('\0', at, self.pen); }
+                else if x + 1 < self.w && self.cur[i + 1].0 == '\0' { self.cur[i + 1].0 = ' '; }
+            }
+            x += cw;
+        }
+    }
+
+    pub fn fill(&mut self, y: i64, x: i64, c: &str, n: i64, at: u8) {
+        for i in 0..n.max(0) { self.put(y, x + i, c, at); }
+    }
+
+    pub fn flush(&mut self, t: &mut Term) {
+        let (mut cy, mut cx, mut cat, mut cfg) = (-1i64, -1i64, 0xffu8, u32::MAX);
+        let w = self.w as usize;
+        let mut i = 0;
+        while i < self.cur.len() {
+            let (c, p) = (self.cur[i], self.prev[i]);
+            if c == p || c.0 == '\0' { self.prev[i] = c; i += 1; continue; }
+            let (y, x) = ((i / w) as i64, (i % w) as i64);
+            if y != cy || x != cx { t.at(y, x); }
+            if c.1 != cat || c.2 != cfg {
+                let mut s = String::from("\x1b[0");
+                if c.2 != 0 { s += &format!(";38;2;{};{};{}", (c.2 >> 16) & 255, (c.2 >> 8) & 255, c.2 & 255); }
+                for (b, code) in [(BOLD, ";1"), (DIM, ";2"), (UNDER, ";4"), (REV, ";7")] { if c.1 & b != 0 { s += code; } }
+                s += "m";
+                t.s(&s);
+                cat = c.1;
+                cfg = c.2;
+            }
+            let mut b = [0u8; 4];
+            t.s(c.0.encode_utf8(&mut b));
+            if c.0 == '\u{2764}' { t.s("\u{fe0f}"); } // ❤ + VS16: the red emoji heart, two cells
+            self.prev[i] = c;
+            let mut nx = x + 1;
+            if crate::text::cwidth(c.0) == 2 && x + 1 < self.w { self.prev[i + 1] = self.cur[i + 1]; i += 1; nx += 1; }
+            cy = y; cx = nx;
+            i += 1;
+        }
+        if (cat != 0 && cat != 0xff) || (cfg != 0 && cfg != u32::MAX) { t.s("\x1b[0m"); }
+        t.flush();
+    }
 }
 
 impl Term {
     pub fn new() -> Term {
-        Term { saved: None, out: Vec::with_capacity(16384), pending: Vec::new() }
+        Term { saved: None, out: Vec::with_capacity(16384), pending: Vec::new(), mounts: -1, mounts_changed: false }
     }
 
     /// Like `stty -echo -icanon`: keys pressed while drawing are not echoed over the frame.
@@ -36,6 +126,7 @@ impl Term {
             if libc::tcgetattr(0, &mut t) == 0 {
                 self.saved = Some(t);
                 t.c_lflag &= !(libc::ECHO | libc::ICANON);
+                t.c_iflag &= !(libc::IXON | libc::ICRNL);
                 t.c_cc[libc::VMIN] = 1;
                 t.c_cc[libc::VTIME] = 0;
                 libc::tcsetattr(0, libc::TCSANOW, &t);
@@ -91,23 +182,8 @@ impl Term {
         self
     }
 
-    pub fn rep(&mut self, c: &str, n: i64) -> &mut Self {
-        for _ in 0..n.max(0) {
-            self.out.extend_from_slice(c.as_bytes());
-        }
-        self
-    }
-
-    pub fn spaces(&mut self, n: i64) -> &mut Self {
-        self.rep(" ", n)
-    }
-
     pub fn dim(&mut self, s: &str) -> &mut Self {
         self.s("\x1b[2m").s(s).s("\x1b[22m")
-    }
-
-    pub fn bold(&mut self, s: &str) -> &mut Self {
-        self.s("\x1b[1m").s(s).s("\x1b[22m")
     }
 
     pub fn flush(&mut self) {
@@ -118,8 +194,19 @@ impl Term {
     }
 
     fn fill(&mut self, ms: i32) -> bool {
-        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut p, 1, ms) } <= 0 {
+        if self.mounts < 0 {
+            self.mounts = unsafe { libc::open(c"/proc/self/mounts".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        }
+        let mut p = [libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
+                     libc::pollfd { fd: self.mounts, events: libc::POLLPRI, revents: 0 }];
+        let n = if self.mounts >= 0 { 2 } else { 1 };
+        if unsafe { libc::poll(p.as_mut_ptr(), n, ms) } <= 0 {
+            return false;
+        }
+        if p[1].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+            self.mounts_changed = true;
+        }
+        if p[0].revents & libc::POLLIN == 0 {
             return false;
         }
         let mut buf = [0u8; 64];
@@ -164,6 +251,11 @@ impl Term {
             match p[0] {
                 b'\n' | b'\r' | b' ' => (Some(Key::Enter), 1),
                 0x7f | 0x08 => (Some(Key::Back), 1),
+                b'x' | b'f' => (Some(Key::X), 1),
+                b'y' | b'c' => (Some(Key::Y), 1),
+                b'\t' => (Some(Key::Select), 1),
+                b'm' => (Some(Key::Menu), 1),
+                b'q' | b'Q' => (Some(Key::Quit), 1),
                 b'h' => (Some(Key::Left), 1),
                 b'l' => (Some(Key::Right), 1),
                 b'k' => (Some(Key::Up), 1),

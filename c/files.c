@@ -1,4 +1,5 @@
 /* files.c: find the root folder and sort its files by type. */
+#include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
@@ -43,10 +44,33 @@ static int ext_type(const char *name)
     static const struct { const char *e; int t; } T[] = {
         { "vcf", F_VCF }, { "ics", F_ICS }, { "csv", F_CSV }, { "md", F_MD }, { "txt", F_TXT },
         { "mkv", F_MKV }, { "flac", F_FLAC }, { "ffv1", F_FFV1 }, { "epub", F_EPUB },
-        { "png", F_IMG }, { "jpg", F_IMG }, { "jpeg", F_IMG }, { "gif", F_IMG }, { "bmp", F_IMG },
+        { "png", F_IMG }, { "jpg", F_IMG }, { "jpeg", F_IMG }, { "gif", F_IMG }, { "bmp", F_IMG }, { "sh", F_SH },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (strcasecmp(e, T[i].e) == 0) return T[i].t;
     return -1;
+}
+
+/* Is <dir>/<name> a game's own folder? Either a <name>.sh sits beside it (any case), or a .sh beside
+ * it names it: every port sets GAMEDIR="/$directory/ports/<folder>". */
+static int has_port(const char *dir, const char *name)
+{
+    DIR *d = opendir(dir); struct dirent *de; size_t n = strlen(name); int yes = 0;
+    while (d && !yes && (de = readdir(d))) {
+        size_t l = strlen(de->d_name);
+        if (l < 4 || strcasecmp(de->d_name + l - 3, ".sh")) continue;
+        if (l == n + 3 && !strncasecmp(de->d_name, name, n)) { yes = 1; break; }
+        char *p = xasprintf("%s/%s", dir, de->d_name), line[1024];
+        FILE *f = fopen(p, "r");
+        while (f && !yes && fgets(line, sizeof line, f))
+            for (char *q = line; !yes && (q = strstr(q, "ports/")); q += 6) {
+                char c = q[6 + n];
+                yes = !strncmp(q + 6, name, n) && !(isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.');
+            }
+        if (f) fclose(f);
+        free(p);
+    }
+    if (d) closedir(d);
+    return yes;
 }
 
 static void walk(fileset *fs, const char *dir, int depth)
@@ -60,9 +84,12 @@ static void walk(fileset *fs, const char *dir, int depth)
         char *p = xasprintf("%s/%s", dir, de->d_name);
         struct stat st;
         if (stat(p, &st) == 0) {
-            if (S_ISDIR(st.st_mode)) walk(fs, p, depth + 1);
-            else if (S_ISREG(st.st_mode)) {
+            if (S_ISDIR(st.st_mode)) {
+                /* a port's own folder (beside its .sh) and PortMaster hold game data, not your files */
+                if (strcasecmp(de->d_name, "PortMaster") && !has_port(dir, de->d_name)) walk(fs, p, depth + 1);
+            } else if (S_ISREG(st.st_mode)) {
                 int t = ext_type(de->d_name);
+                if (t == F_SH && depth) t = -1;
                 if (t >= 0) { sl_push(&fs->f[t], p); p = NULL; }
             }
         }

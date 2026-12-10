@@ -1,0 +1,10 @@
+#!/bin/bash
+# A port's first-run setup step (unpacking and patching your game files). PortMaster shows it in a
+# window; here its progress is printed on the screen and kept in the port's log.
+printf '\033[2J\033[H%s\n\n' "Setting up ${PATCHER_GAME:-the game}. This takes ${PATCHER_TIME:-a few minutes}, once." > "$CUR_TTY" 2>/dev/null
+chmod +x "$PATCHER_FILE" 2>/dev/null
+bash "$PATCHER_FILE" 3>&1 2>&1 | while IFS= read -r line; do
+  echo "$line"
+  case "$line" in PATCH_FAIL_MSG:*) line="Setup failed: ${line#PATCH_FAIL_MSG:}" ;; esac
+  printf '%.79s\n' "$line" > "$CUR_TTY" 2>/dev/null
+done

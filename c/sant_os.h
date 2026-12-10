@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "calendar.h"
 
-#define SANT_VERSION "0.10.0"
+#define SANT_VERSION "0.11.0"
 
 /* ---- text (text.c): UTF-8, display width, clipping, wrapping ---- */
 size_t utf8_decode(const char *s, uint32_t *cp);          /* bytes used (>= 1), U+FFFD on bad input */
@@ -42,6 +42,7 @@ void  scr_clear(void);                                     /* start a new frame 
 void  scr_put(int y, int x, const char *s, int attr);      /* clipped to the screen */
 void  scr_putn(int y, int x, const char *s, int maxchars, int attr);
 void  scr_fill(int y, int x, const char *ch, int count, int attr);
+void  scr_color(uint32_t rgb);                             /* text colour (0xrrggbb) for the next puts; 0 = default */
 void  scr_flush(void);                                     /* write only what changed */
 void  scr_invalidate(void);                                /* next flush redraws everything */
 int   term_fd(void);
@@ -60,7 +61,7 @@ int  input_pending_esc(void);                              /* a lone ESC is wait
 void input_flush_esc(void);                                /* give up waiting: drop the lone ESC */
 
 /* ---- files (files.c) ---- */
-enum ftype { F_VCF, F_ICS, F_CSV, F_MD, F_TXT, F_MKV, F_FLAC, F_FFV1, F_EPUB, F_IMG, F_NTYPES };
+enum ftype { F_VCF, F_ICS, F_CSV, F_MD, F_TXT, F_MKV, F_FLAC, F_FFV1, F_EPUB, F_IMG, F_SH /* ports, at the root only */, F_NTYPES };
 typedef struct { strlist f[F_NTYPES]; char *root; char *err; } fileset;
 void resolve_root(fileset *fs, const char *arg, const char *argv0);
 void scan_files(fileset *fs);
@@ -97,15 +98,26 @@ int  image_info(const char *file, int *w, int *h);         /* 1 if it decodes */
 int  image_show(const char *file);                         /* 0 shown, -1 no framebuffer, -2 bad file */
 void image_hide(void);
 
+/* ---- sound (sound.c): button sounds and background music; silent when there is no libasound ---- */
+void sound_apply(int sfx_on, int music, int vol);          /* music: piece index or -1; vol 0..10 */
+void sound_key(int k);                                     /* the sound of a button */
+void sound_pause(int on);                                  /* let go of the device while a game runs */
+int  sound_pieces(void);
+const char *sound_piece_key(int i);
+const char *sound_piece_title(int i);
+int  sound_test(const char *path, int piece, int secs);    /* render to a WAV file, no device */
+
 /* ---- time ---- */
 long long now_ms(void);
 
 /* ---- the screens of Sant OS (views.c, reader.c, main.c) ---- */
-enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE };
-enum { T_BOOK, T_PICTURE, T_NOTE };
+enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS, V_LIBRARY,
+            V_NETWORK, V_WIFI, V_KEYS, V_BT };
+enum { T_BOOK, T_PICTURE, T_NOTE, T_PORT };
 
 typedef struct {
     int kind; char *file;
+    int dated; i64 day;               /* from a name that starts YYYY-MM-DD */
     int meta;                         /* details below have been read */
     char *title, *author, *err; int nch, w, h;
 } thing;
@@ -116,9 +128,13 @@ extern thing *THINGS; extern int NTHINGS;
 extern int VIEW, ITEM, LSEL[3];
 extern i64 SELDAY, TODAY;
 extern char MSG[512];
+extern int HOME_VIEW;                 /* where B leaves a book or picture: V_DAY or V_LIBRARY */
 extern int SHOW_HELP;                 /* footer help on or off (Select) */
 
 void build_things(void);
+int  shown_things(const int **v);
+void list_select(int i);             /* select row i of that list */
+void port_play(const char *file);    /* main.c: start a game through sant_play */    /* the things listed now: that day's in the day view, all in the library */
 void thing_meta(thing *t);
 
 /* views.c */
@@ -137,6 +153,13 @@ void reader_key(int k);
 long reader_due_ms(void);             /* ms until focus mode shows the next word, or -1 */
 void reader_tick(void);
 void reader_close(void);
+
+/* network.c: Menu > Network (Wi-Fi, VPN, ad blocking, Bluetooth, news sync) */
+void network_open(void);
+void network_draw(void);
+void network_key(int k);
+int  network_view(int v);
+int  network_tick(void);              /* call often; 1 when a news sync has just ended */
 
 /* pictures */
 void picture_open(int thing_index);

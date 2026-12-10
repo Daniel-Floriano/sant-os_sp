@@ -2,6 +2,7 @@
 //! saved, so the C and Rust versions split paragraphs by exactly the same rules.
 
 use crate::markup::{attr, entities, walk, Ev};
+use crate::files;
 use crate::zip::Zip;
 use std::path::Path;
 
@@ -12,17 +13,19 @@ pub struct Para {
 
 pub struct Chapter {
     pub paras: Vec<Para>,
+    pub title: Option<String>,
 }
 
 pub struct TocEntry {
     pub depth: usize,
     pub label: String,
     pub chapter: usize,
+    pub blk: usize,
+    frag: String,
 }
 
 pub struct Doc {
     pub title: String,
-    pub author: String,
     pub chapters: Vec<Chapter>,
     pub toc: Vec<TocEntry>,
 }
@@ -45,8 +48,10 @@ const BOUNDARY: &[&str] = &[
 ];
 
 /// XHTML to paragraphs: block tags (opening or closing) end a paragraph; head, script and style are skipped.
-pub fn xhtml_paras(src: &str) -> Vec<Para> {
+pub fn xhtml_paras(src: &str) -> (Vec<Para>, Vec<(String, usize)>) {
     let mut paras = Vec::new();
+    let mut ids = Vec::new();
+    let mut inbody = !src.contains("<body");
     let mut cur = String::new();
     let mut cur_heading = false;
     let mut skip: Option<String> = None;
@@ -58,32 +63,37 @@ pub fn xhtml_paras(src: &str) -> Vec<Para> {
         *h = false;
     };
     walk(src, |ev| match ev {
-        Ev::Start { name, empty, .. } => {
+        Ev::Start { name, empty, attrs } => {
             if skip.is_some() { return; }
             if !empty && matches!(name.as_str(), "head" | "script" | "style") { skip = Some(name); return; }
+            if name == "body" { flush(&mut cur, &mut cur_heading, &mut paras); inbody = true; return; }
+            if !inbody { return; }
+            if let Some(id) = attr(attrs, "id").filter(|i| !i.is_empty()) { ids.push((id, paras.len())); }
             if BOUNDARY.contains(&name.as_str()) { flush(&mut cur, &mut cur_heading, &mut paras); }
             if !empty && name.len() == 2 && name.starts_with('h') && name.as_bytes()[1].is_ascii_digit() { hdepth += 1; }
         }
         Ev::End(name) => {
             if let Some(s) = &skip { if *s == name { skip = None; } return; }
+            if name == "body" { flush(&mut cur, &mut cur_heading, &mut paras); inbody = false; return; }
             if BOUNDARY.contains(&name.as_str()) { flush(&mut cur, &mut cur_heading, &mut paras); }
             if name.len() == 2 && name.starts_with('h') && name.as_bytes()[1].is_ascii_digit() { hdepth = hdepth.saturating_sub(1); }
         }
         Ev::Text(t) => {
-            if skip.is_some() { return; }
+            if skip.is_some() || !inbody { return; }
             let before = cur.trim().len();
             squash(&entities(t), &mut cur);
             if hdepth > 0 && cur.trim().len() > before { cur_heading = true; }
         }
     });
     flush(&mut cur, &mut cur_heading, &mut paras);
-    paras
+    (paras, ids)
 }
 
 /// Plain text notes. .txt: paragraphs are separated by blank lines. .md: headings ("# ") and list
 /// items ("- ", "* ", "+ ", "1. ", "1) ") also start a paragraph; bullets are shown as "• ".
-pub fn note_paras(text: &str, markdown: bool) -> Vec<Para> {
+pub fn note_paras(text: &str, markdown: bool) -> (Vec<Para>, Vec<TocEntry>) {
     let mut paras: Vec<Para> = Vec::new();
+    let mut toc = Vec::new();
     let mut cur = String::new();
     let mut heading = false;
     let push = |cur: &mut String, heading: &mut bool, paras: &mut Vec<Para>| {
@@ -100,9 +110,13 @@ pub fn note_paras(text: &str, markdown: bool) -> Vec<Para> {
         if markdown {
             let t = l.trim_start();
             let hashes = t.bytes().take_while(|&b| b == b'#').count();
-            if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+            if (1..=6).contains(&hashes) && (t[hashes..].starts_with(' ') || t.len() == hashes) {
                 push(&mut cur, &mut heading, &mut paras);
-                cur.push_str(&t[hashes + 1..]);
+                let label = t[hashes..].split_whitespace().collect::<Vec<_>>().join(" ");
+                if !label.is_empty() {
+                    toc.push(TocEntry { depth: hashes - 1, label: label.clone(), chapter: 0, blk: paras.len(), frag: String::new() });
+                }
+                cur.push_str(&label);
                 heading = true;
                 push(&mut cur, &mut heading, &mut paras);
                 continue;
@@ -120,7 +134,7 @@ pub fn note_paras(text: &str, markdown: bool) -> Vec<Para> {
         cur.push_str(l);
     }
     push(&mut cur, &mut heading, &mut paras);
-    paras
+    (paras, toc)
 }
 
 fn dir_of(p: &str) -> &str {
@@ -221,7 +235,8 @@ fn toc_from_nav(src: &str, base: &str, spine: &[String]) -> Vec<TocEntry> {
                 if let Some((href, label)) = link.take() {
                     let target = resolve(base, &href);
                     if let Some(ch) = spine.iter().position(|s| *s == target) {
-                        out.push(TocEntry { depth: ol.saturating_sub(1), label: label.trim().to_string(), chapter: ch });
+                        let frag = href.split_once('#').map_or("", |f| f.1).to_string();
+                        out.push(TocEntry { depth: ol.saturating_sub(1), label: label.trim().to_string(), chapter: ch, blk: 0, frag });
                     }
                 }
             }
@@ -241,9 +256,11 @@ fn toc_from_ncx(src: &str, base: &str, spine: &[String]) -> Vec<TocEntry> {
             "navpoint" if !empty => { depth += 1; label.clear(); }
             "text" if !empty => in_text = true,
             "content" => {
-                let target = resolve(base, &attr(attrs, "src").unwrap_or_default());
+                let src = attr(attrs, "src").unwrap_or_default();
+                let target = resolve(base, &src);
                 if let Some(ch) = spine.iter().position(|s| *s == target) {
-                    out.push(TocEntry { depth: depth.saturating_sub(1), label: label.trim().to_string(), chapter: ch });
+                    let frag = src.split_once('#').map_or("", |f| f.1).to_string();
+                    out.push(TocEntry { depth: depth.saturating_sub(1), label: label.trim().to_string(), chapter: ch, blk: 0, frag });
                 }
                 label.clear();
             }
@@ -261,9 +278,14 @@ fn toc_from_ncx(src: &str, base: &str, spine: &[String]) -> Vec<TocEntry> {
 
 pub fn load_epub(path: &Path) -> Option<Doc> {
     let m = epub_meta(path)?;
-    let chapters: Vec<Chapter> = m.spine.iter()
-        .map(|h| Chapter { paras: m.zip.read_str(h).map(|s| xhtml_paras(&s)).unwrap_or_default() })
-        .collect();
+    let mut ids = Vec::new();
+    let mut chapters: Vec<Chapter> = m.spine.iter().map(|h| {
+        let (mut paras, i) = m.zip.read_str(h).map(|s| xhtml_paras(&s)).unwrap_or_default();
+        if paras.is_empty() { paras.push(Para { text: "(this part has no text)".into(), heading: false }); }
+        ids.push(i);
+        Chapter { paras, title: None }
+    }).collect();
+    if chapters.is_empty() { return None; }
     let mut toc = Vec::new();
     if let Some(nav) = &m.toc_nav {
         if let Some(s) = m.zip.read_str(nav) { toc = toc_from_nav(&s, dir_of(nav), &m.spine); }
@@ -273,24 +295,25 @@ pub fn load_epub(path: &Path) -> Option<Doc> {
             if let Some(s) = m.zip.read_str(ncx) { toc = toc_from_ncx(&s, dir_of(ncx), &m.spine); }
         }
     }
-    if toc.is_empty() {
-        // No usable contents: one entry per chapter that has text, named by its first paragraph.
-        for (i, c) in chapters.iter().enumerate() {
-            if let Some(p) = c.paras.first() {
-                toc.push(TocEntry { depth: 0, label: crate::text::clip(&p.text, 60), chapter: i });
-            }
+    toc.retain(|e| !e.label.is_empty());
+    for e in toc.iter_mut() {
+        // a #fragment points at the paragraph its id is in
+        if let Some(&(_, b)) = ids[e.chapter].iter().find(|(id, _)| *id == e.frag) {
+            e.blk = b.min(chapters[e.chapter].paras.len() - 1);
         }
+        if chapters[e.chapter].title.is_none() { chapters[e.chapter].title = Some(e.label.clone()); }
     }
-    let title = if m.title.is_empty() { crate::files::stem(path) } else { m.title };
-    Some(Doc { title, author: m.author, chapters, toc })
+    let title = if m.title.is_empty() { files::base_name(path) } else { m.title };
+    Some(Doc { title, chapters, toc })
 }
 
 pub fn load_note(path: &Path) -> Option<Doc> {
     let bytes = std::fs::read(path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let md = path.extension().map_or(false, |e| e.eq_ignore_ascii_case("md"));
-    let paras = note_paras(&text, md);
-    Some(Doc { title: crate::files::stem(path), author: String::new(), chapters: vec![Chapter { paras }], toc: Vec::new() })
+    let (mut paras, toc) = note_paras(&text, md);
+    if paras.is_empty() { paras.push(Para { text: "(empty file)".into(), heading: false }); }
+    Some(Doc { title: files::base_name(path), chapters: vec![Chapter { paras, title: None }], toc })
 }
 
 #[cfg(test)]
@@ -298,11 +321,11 @@ mod tests {
     use super::*;
     #[test]
     fn paragraphs() {
-        let p = xhtml_paras("<html><head><title>x</title><style>p{}</style></head><body><h1>One <i>Two</i></h1>\
+        let (p, _) = xhtml_paras("<html><head><title>x</title><style>p{}</style></head><body><h1>One <i>Two</i></h1>\
             <p>Hello&nbsp;&amp;\n  world<br/>again</p><div><p></p><img src='a'/></div><script>no</script>tail</body></html>");
         let t: Vec<_> = p.iter().map(|p| (p.text.as_str(), p.heading)).collect();
         assert_eq!(t, vec![("One Two", true), ("Hello & world", false), ("again", false), ("tail", false)]);
-        let n = note_paras("# Title\nline one\nline two\n\n- a\n- b\n1. c\nmore", true);
+        let (n, _) = note_paras("# Title\nline one\nline two\n\n- a\n- b\n1. c\nmore", true);
         let t: Vec<_> = n.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(t, vec!["Title", "line one line two", "• a", "• b", "1. c more"]);
         assert_eq!(resolve("OEBPS/", "../Text/a%20b.xhtml#x"), "Text/a b.xhtml");

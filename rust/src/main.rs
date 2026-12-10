@@ -1,6 +1,5 @@
-//! Sant OS, Rust version. Usage: sant_os [folder] | --contacts [folder] | --selftest | --version
-mod app; mod cal; mod doc; mod files; mod image; mod markup; mod places; mod term; mod text; mod vcf; mod zip;
-use std::path::PathBuf;
+//! Sant OS, Rust version. Usage: sant_os [folder] | --contacts [folder] | --selftest | --soundtest out.wav [piece] [seconds] | --version
+mod app; mod cal; mod doc; mod files; mod image; mod markup; mod places; mod sound; mod sound_data; mod term; mod text; mod vcf; mod zip;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -9,17 +8,15 @@ fn main() {
         println!("Sant OS {} (Rust: day and month views, People, Things, EPUB reader, focus mode, pictures)", app::VERSION);
         return;
     }
-    let root_arg = match a1 { "--contacts" => args.get(1).cloned(), "--selftest" => None, _ => args.first().cloned() }
-        .filter(|s| !s.is_empty()).or_else(|| std::env::var("SANT_ROOT").ok().filter(|s| !s.is_empty()));
-    // The folder: the one asked for, else "sample" or "sample-files" next to the program, else ~/sant-files.
-    let (mut root, mut err) = (None, String::new());
-    if let Some(want) = root_arg {
-        if std::path::Path::new(&want).is_dir() { root = std::path::absolute(&want).ok(); } else { err = format!("Folder not found: {}", want); }
-    } else {
-        let here = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        root = [here.join("sample"), here.join("sample-files"), home.join("sant-files")].into_iter().find(|p| p.is_dir());
+    if a1 == "--soundtest" { // --soundtest out.wav [piece] [seconds]
+        let n = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let path = args.get(1).cloned().unwrap_or_else(|| "sant_os_soundtest.wav".into());
+        if let Err(e) = sound::test(&path, n(2, 0), n(3, 30)) { eprintln!("sant_os: {}: {}", path, e); std::process::exit(1); }
+        return;
     }
+    let root_arg = match a1 { "--contacts" => args.get(1).cloned(), "--selftest" => None, _ => args.first().cloned() }
+        .filter(|s| !s.is_empty());
+    let (root, err) = files::resolve_root(files::pick_root(root_arg.as_deref()).as_deref());
     let f = root.as_deref().map(files::Files::scan).unwrap_or_default();
     let people = vcf::load(&f.vcf);
     match a1 {
@@ -39,6 +36,6 @@ fn main() {
                 for x in &p.fields { println!("   {} | {} | {}", x.kind, x.label, x.value.replace(vcf::RS, " / ")); }
             }
         }
-        _ => app::App::new(root, err, f, people).run(),
+        _ => app::App::new(root_arg, root, err, f, people).run(),
     }
 }

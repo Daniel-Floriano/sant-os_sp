@@ -26,7 +26,7 @@ impl Places {
                 let f: Vec<&str> = line.split('\t').collect();
                 if f.len() < 3 { continue; }
                 let (Ok(c), Ok(p)) = (f[1].parse(), f[2].parse()) else { continue };
-                let wpm = f.get(3).and_then(|w| w.parse().ok()).unwrap_or(300);
+                let wpm = f.get(3).and_then(|w| w.parse().ok()).filter(|w| (50..=1500).contains(w)).unwrap_or(250);
                 rows.push((f[0].to_string(), Place { chapter: c, para: p, wpm }));
             }
         }

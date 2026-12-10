@@ -131,6 +131,11 @@ let
       RTW88_8821C = lib.mkForce module;
       RTW88_8821CS = lib.mkForce module;
 
+      # Built in, for the trimmed image's read-only /etc (an erofs image under an overlay, set up
+      # in the initrd before any modules can load).
+      EROFS_FS = lib.mkForce yes;
+      OVERLAY_FS = lib.mkForce yes;
+
       # Panel init sequences, compiled in as firmware.
       EXTRA_FIRMWARE = freeform (lib.concatStringsSep " " panelNames);
       EXTRA_FIRMWARE_DIR = freeform "${panelFirmware}";

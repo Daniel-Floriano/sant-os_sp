@@ -1,0 +1,3 @@
+#!/bin/bash
+# Ports source this for $TASKSET (pinning to fast cores). The H700's four cores are all the same.
+TASKSET=""
