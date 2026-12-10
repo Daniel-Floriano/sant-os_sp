@@ -31,8 +31,9 @@
       networking (Wi-Fi and DHCP). Off: the image is offline, like firmware. The kernel keeps its
       network support, so turning this on later is a one-line change'';
     games.enable = lib.mkEnableOption ''
-      native games (see games.nix): PortMaster ports, such as recompiled and decompiled games, run
-      from the ports folder of the files card. No emulators. Adds the GPU driver (Mesa, Panfrost
-      only), SDL2, sound and the sant_play launcher, about 60 MB'';
+      native games (see games.nix): recompiled and decompiled games run as their own programs,
+      each started from a .sh launch file at the root of the files card. No emulators and no
+      PortMaster. Adds the GPU driver (Mesa, Panfrost only), SDL2, sound, 7-Zip and the sant_play
+      launcher, about 60 MB'';
   };
 }

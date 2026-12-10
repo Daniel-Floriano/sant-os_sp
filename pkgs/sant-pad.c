@@ -17,6 +17,8 @@
  *        sant-pad --log FILE      also record every button/switch event, and the list of input
  *                                 devices, in FILE, so the real button codes can be read later
  *        sant-pad --map           print the mapping and exit
+ *        sant-pad --quit-combo    no keyboard: just wait until Select and Start are held together,
+ *                                 then exit (sant_play uses it to end a game)
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -175,6 +177,31 @@ static void scan(void)
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
+/* --quit-combo: read the buttons (without taking them from the game) and exit 0 once Select and
+ * Start are down at the same time. Exits 1 if stopped first. */
+static int quit_combo(void)
+{
+    int sel = 0, start = 0;
+    while (!stop) {
+        scan();
+        struct pollfd pf[MAXDEV];
+        for (int i = 0; i < ndev; i++) { pf[i].fd = fds[i]; pf[i].events = POLLIN; pf[i].revents = 0; }
+        int r = poll(pf, (nfds_t)ndev, 2000);
+        if (r < 0 && errno != EINTR) return 1;
+        for (int i = 0; i < ndev && r > 0; i++) {
+            if (!(pf[i].revents & POLLIN)) continue;
+            struct input_event ev;
+            while (read(fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                if (!is_gamepad[i] || ev.type != EV_KEY || ev.value == 2) continue;
+                if (ev.code == BTN_SELECT) sel = ev.value;
+                if (ev.code == BTN_START)  start = ev.value;
+                if (sel && start) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--map") == 0) {
@@ -190,6 +217,7 @@ int main(int argc, char **argv)
 
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
+    if (argc > 1 && strcmp(argv[1], "--quit-combo") == 0) return quit_combo();
     if (setup_uinput() < 0) return 1;
     log_printf("sant-pad started\n");
 

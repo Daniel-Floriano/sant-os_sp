@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints an SDL game-controller mapping line for the handheld's own buttons, so games and
-# PortMaster's gptokeyb see them as a gamepad with the Anbernic layout (A is the right-hand button).
+# Prints an SDL game-controller mapping line for the handheld's own buttons, so games see them
+# as a gamepad with the Anbernic layout (A is the right-hand button).
 # Finds the input device that has the gamepad face buttons and works out SDL's GUID and button
 # numbers for it from what the kernel reports, so nothing here is guessed per board.
 

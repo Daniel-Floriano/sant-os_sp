@@ -1,22 +1,29 @@
-# The games switch (sant_os.games.enable, off by default): runs native PortMaster ports, such as the
-# recompiled and decompiled games from github.com/JeodC/RHH-Ports, on the handheld. No emulators.
+# The games switch (sant_os.games.enable): runs native games, such as recompiled and decompiled
+# games, on the handheld. No emulators, and no PortMaster: each game's own Linux program runs
+# straight on the CPU and GPU.
 #
 # What it adds to the image (about 60 MB): the Mali-G31 GPU driver (Mesa, Panfrost only), SDL2 on
-# SDL3 with KMS/DRM and ALSA only, sound, nix-ld (so the ports' prebuilt Linux programs can find
-# their libraries on NixOS), and the sant_play launcher. Everything else lives on the files card:
+# SDL3 with KMS/DRM and ALSA only, sound, nix-ld (so prebuilt Linux programs can find their
+# libraries on NixOS), 7-Zip for first-time setup steps, and the sant_play launcher.
 #
-# Everything sits at the card's root (Daniel's layout):
-#   <card>/PortMaster/            PortMaster itself (from its release zip), with its runtimes in libs/
-#   <card>/<game>.sh              a port's launch script, and its folder <card>/<game>/
-# PortMaster expects /roms/ports/..., so /roms/ports is linked to the card's root.
+# A game is two things at the root of the files card (Daniel's layout, no other folders):
+#   <card>/<name>.sh     its launch file: a few lines that set the game up and start its program
+#   <card>/<name>/       the game's own files (the program, its libraries, your game data)
+# Sant OS's files view shows the .sh and hides the folder of the same name.
 #
-# sant_play <card>/<game>.sh pauses Sant OS and its button-to-keys service, runs the port as
-# root straight on the screen through the GPU, and brings Sant OS back when the game quits
-# (Select + Start quits most ports). Each run's output goes to <card>/.sant_os/sant_play.log.
+# sant_play <card>/<name>.sh pauses Sant OS and its button-to-keys service, runs the launch file as
+# root straight on the screen through the GPU, and brings Sant OS back when the game quits.
+# Select + Start together always ends the game. Each run's output goes to
+# <card>/.sant_os/sant_play.log.
+#
+# A launch file gets these from sant_play: SDL_GAMECONTROLLERCONFIG for the handheld's buttons
+# (Anbernic layout), SDL on KMS/DRM and ALSA, the GPU driver's paths, nix-ld, and its folder as
+# the working directory's sibling: the launch file's own directory is the card's root.
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.sant_os;
+  santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
   stack = pkgs.callPackage ../pkgs/sant_os-games-stack.nix { };
 
   padMapping = pkgs.writeShellApplication {
@@ -26,16 +33,23 @@ let
     checkPhase = "";   # shellcheck is not in the trimmed image's build; the script is plain bash
   };
 
-  # Offline image: ports look for a download tool even when they have everything they need on
+  # Offline image: some setup steps look for a download tool even when everything they need is on
   # the card. This stand-in answers "could not connect", so they take their offline path.
   # With sant_os.network.enable, the real curl is used instead.
   curl = if cfg.network.enable then pkgs.curlMinimal
          else pkgs.writeShellScriptBin "curl" ''echo "curl: Sant OS is offline" >&2; exit 7'';
 
+  # 7-Zip for first-time setup steps (Link's Awakening DX HD unpacks your zip with it), under the
+  # names those steps look for.
+  sevenZip = pkgs.runCommand "sant_os-7z" { } ''
+    mkdir -p $out/bin
+    for n in 7zz 7zzs 7z; do ln -s ${pkgs._7zz}/bin/7zz $out/bin/$n; done
+  '';
+
   # What player runs (from Sant OS's files view): asks the root service below to start the port.
   sant_play = pkgs.writeShellScriptBin "sant_play" ''
     set -eu
-    script=$(${pkgs.coreutils}/bin/realpath -e -- "''${1:?usage: sant_play <card>/<game>.sh}")
+    script=$(${pkgs.coreutils}/bin/realpath -e -- "''${1:?usage: sant_play <card>/<name>.sh}")
     echo "$script" > /run/sant_play/request.new
     mv /run/sant_play/request.new /run/sant_play/request
   '';
@@ -57,23 +71,34 @@ let
     [ -f "$script" ] || { echo "sant_play: no such file: $script" >&2; exit 1; }
     mkdir -p "$SANT_ROOT/.sant_os"; log="$SANT_ROOT/.sant_os/sant_play.log"
 
-    # PortMaster's paths /roms/ports/<game> and /roms/ports/PortMaster are the card's root.
-    [ -L /roms ] && rm -f /roms
-    mkdir -p /roms && ln -sfn "$SANT_ROOT" /roms/ports
-    if [ -d "$SANT_ROOT/PortMaster" ]; then
-      cp -f ${../pkgs/sant_play/mod_sant_os.txt} "$SANT_ROOT/PortMaster/mod_sant_os.txt"
-    fi
-
     # Pause Sant OS: the game gets the screen, the GPU and the buttons to itself.
     systemctl stop ${lib.concatStringsSep " " sessionUnits} sant-pad.service
     chvt 1 2>/dev/null || true
     printf '\033[2J\033[H\033[?25l' > /dev/tty1
 
+    # The buttons as a gamepad, worked out from the kernel's description of them.
+    SDL_GAMECONTROLLERCONFIG=$(sant_play-pad-mapping 2>/dev/null || true)
+    export SDL_GAMECONTROLLERCONFIG
+
     {
       echo "=== $(date '+%F %T') $script"
+      echo "pad: $SDL_GAMECONTROLLERCONFIG"
       cd "$(dirname "$script")"
-      ${pkgs.bash}/bin/bash "$script" < /dev/null
-      echo "=== exit $?"
+      # The game in its own process group, so Select + Start can end all of it.
+      setsid ${pkgs.bash}/bin/bash "$script" < /dev/null &
+      game=$!
+      ${santPad}/bin/sant-pad --quit-combo &
+      combo=$!
+      wait -n "$game" "$combo"
+      if kill -0 "$game" 2>/dev/null; then
+        echo "=== Select + Start: ending the game"
+        kill -TERM -- "-$game" 2>/dev/null
+        for _ in 1 2 3 4 5 6; do kill -0 "$game" 2>/dev/null || break; sleep 0.5; done
+        kill -KILL -- "-$game" 2>/dev/null
+      else
+        wait "$game"; echo "=== exit $?"
+      fi
+      kill "$combo" 2>/dev/null
     } >> "$log" 2>&1
     sync
 
@@ -90,7 +115,7 @@ lib.mkIf cfg.games.enable {
   hardware.graphics.package = stack.mesa';
 
   # ---- sound: the H700's built-in codec through ALSA ----------------------------------------
-  # dmix lets a game and PortMaster's sounds play at once; plug converts sample rates.
+  # dmix lets more than one program play at once; plug converts sample rates.
   environment.etc."asound.conf".text = ''
     pcm.!default { type plug; slave.pcm "sant_dmix"; }
     pcm.sant_dmix {
@@ -122,9 +147,9 @@ lib.mkIf cfg.games.enable {
     '';
   };
 
-  # ---- prebuilt Linux programs (the ports) on NixOS ------------------------------------------
+  # ---- prebuilt Linux programs (the games) on NixOS -------------------------------------------
   # nix-ld stands in for /lib/ld-linux-aarch64.so.1 and gives them these libraries. mkForce: the
-  # module's own default list adds curl, OpenSSL, libssh and others that ports do not need.
+  # module's own default list adds curl, OpenSSL, libssh and others that games do not need.
   programs.nix-ld.enable = true;
   programs.nix-ld.libraries = lib.mkForce (with pkgs; [
     stdenv.cc.cc            # libstdc++, libgcc_s
@@ -136,19 +161,16 @@ lib.mkIf cfg.games.enable {
     config.systemd.package  # libudev
     libpng freetype libogg libvorbis
   ]);
-  # Port scripts start with #!/bin/bash.
+  # Launch files and setup scripts start with #!/bin/bash.
   systemd.tmpfiles.rules = [
     "L+ /bin/bash - - - - ${pkgs.bash}/bin/bash"
     "d /run/sant_play 0755 player users -"
   ];
 
-  # PortMaster names the system by os-release's OS_NAME and then reads mod_sant_os.txt.
-  system.nixos.extraOSReleaseArgs.OS_NAME = "sant_os";
-
   # 1 GB of memory: compressed swap in memory gives the larger games room.
   zramSwap = { enable = true; memoryPercent = 50; };
 
-  environment.systemPackages = [ sant_play padMapping curl pkgs.alsa-utils ];
+  environment.systemPackages = [ sant_play padMapping curl sevenZip pkgs.alsa-utils ];
 
   # ---- the launcher ---------------------------------------------------------------------------
   systemd.paths.sant_play = {
@@ -158,7 +180,7 @@ lib.mkIf cfg.games.enable {
   };
   systemd.services.sant_play = {
     description = "Sant OS: run a game";
-    path = [ padMapping curl pkgs.bash pkgs.coreutils pkgs.findutils pkgs.gawk pkgs.gnugrep
+    path = [ padMapping curl sevenZip pkgs.bash pkgs.coreutils pkgs.findutils pkgs.gawk pkgs.gnugrep
              pkgs.gnused pkgs.gnutar pkgs.gzip pkgs.unzip pkgs.procps pkgs.psmisc pkgs.util-linux
              pkgs.kbd pkgs.alsa-utils pkgs.getconf pkgs.which config.systemd.package ];
     environment = {

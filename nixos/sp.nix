@@ -24,7 +24,7 @@ let
   toplevel = config.system.build.toplevel;
 
   # FAT has no "executable" mark, so the mount decides it for every file. With games on, files are
-  # executable, as the ports' programs on the cards need to be; otherwise nothing there can run.
+  # executable, as the games' programs on the cards need to be; otherwise nothing there can run.
   fmask = if config.sant_os.games.enable then "fmask=0022" else "fmask=0133";
 
   # Written to the SD card's FAT partition (readable on a Mac or PC) a few times after boot. If the
@@ -82,7 +82,7 @@ in
   system.stateVersion = "25.11";
   networking.hostName = "sant_os";
 
-  # Native games (games.nix): PortMaster ports from the ports folder of the files card.
+  # Native games (games.nix): each game's own program, started from a .sh at the files card's root.
   sant_os.games.enable = true;
 
   # ---- network: off unless sant_os.network.enable = true -----------------------------------
