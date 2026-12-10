@@ -45,7 +45,9 @@ impl Files {
                 let p = e.path();
                 if p.is_dir() {
                     let low = name.to_ascii_lowercase();
-                    if low != "portmaster" && !names.contains(&format!("{}.sh", low)) { stack.push((p, depth + 1)); }
+                    if low != "portmaster" && !names.contains(&format!("{}.sh", low)) && !named_by_port(&entries, &name) {
+                        stack.push((p, depth + 1));
+                    }
                     continue;
                 }
                 if !p.is_file() { continue; }
@@ -65,6 +67,22 @@ impl Files {
         }
         f
     }
+}
+
+/// Does a .sh beside this folder name it as its game folder? Every port sets
+/// GAMEDIR="/$directory/ports/<folder>", and the .sh can have another name than the folder.
+fn named_by_port(entries: &[std::fs::DirEntry], name: &str) -> bool {
+    entries.iter().filter(|e| {
+        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+        n.len() >= 4 && n.ends_with(".sh")
+    }).any(|e| {
+        let text = std::fs::read(e.path()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        text.match_indices("ports/").any(|(i, _)| {
+            let rest = &text[i + 6..];
+            rest.starts_with(name) && !rest[name.len()..].chars().next().map_or(false, |c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        })
+    })
 }
 
 fn env(k: &str) -> Option<String> { std::env::var(k).ok().filter(|s| !s.is_empty()) }
