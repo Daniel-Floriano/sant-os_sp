@@ -46,8 +46,10 @@ static void add_thing(int kind, const char *file)
     thing *t = &THINGS[NTHINGS++];
     memset(t, 0, sizeof *t);
     t->kind = kind; t->file = xstrdup(file); t->title = xstrdup(base_name(file));
-    const char *b = t->title;                              /* the day it belongs to: YYYY-MM-DD_... */
-    int ok = strlen(b) >= 10 && b[4] == '-' && b[7] == '-' && (!b[10] || b[10] == '_' || b[10] == '.');
+    /* the day it belongs to: a name starting YYYY.MM.DD (Daniel's naming: "2026.12.24.18.00 - Dinner -
+     * Mum.ics"), or YYYY-MM-DD; then the end, or '.', ' ', '-' or '_' */
+    const char *b = t->title;
+    int ok = strlen(b) >= 10 && (b[4] == '.' || b[4] == '-') && b[7] == b[4] && (!b[10] || strchr(". -_", b[10]));
     for (int i = 0; ok && i < 10; i++) if (i != 4 && i != 7 && (b[i] < '0' || b[i] > '9')) ok = 0;
     if (ok) {
         int y = atoi(b), m = atoi(b + 5), d = atoi(b + 8);
