@@ -98,6 +98,15 @@ int  image_info(const char *file, int *w, int *h);         /* 1 if it decodes */
 int  image_show(const char *file);                         /* 0 shown, -1 no framebuffer, -2 bad file */
 void image_hide(void);
 
+/* ---- sound (sound.c): button sounds and background music; silent when there is no libasound ---- */
+void sound_apply(int sfx_on, int music, int vol);          /* music: piece index or -1; vol 0..10 */
+void sound_key(int k);                                     /* the sound of a button */
+void sound_pause(int on);                                  /* let go of the device while a game runs */
+int  sound_pieces(void);
+const char *sound_piece_key(int i);
+const char *sound_piece_title(int i);
+int  sound_test(const char *path, int piece, int secs);    /* render to a WAV file, no device */
+
 /* ---- time ---- */
 long long now_ms(void);
 

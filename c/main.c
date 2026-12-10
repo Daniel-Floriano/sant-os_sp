@@ -111,6 +111,7 @@ static void load_all(const char *root, const char *argv0)
 /* ---------- games: a port's .sh runs through sant_play, which pauses Sant OS until the game ends ---------- */
 void port_play(const char *file)
 {
+    sound_pause(1);                                        /* the game gets the sound device */
     pid_t pid = fork();
     if (pid == 0) {
         int fd = open("/dev/null", O_RDWR);
@@ -118,8 +119,9 @@ void port_play(const char *file)
         execlp("sant_play", "sant_play", file, (char *)NULL);
         _exit(127);
     }
-    int st = 0;
-    if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
+    int st = 0, w = pid > 0 ? waitpid(pid, &st, 0) : -1;
+    sound_pause(0);
+    if (pid < 0 || w < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
         snprintf(MSG, sizeof MSG, pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 127 ? "Games are not installed on this system." : "The game could not start.");
     else snprintf(MSG, sizeof MSG, "Starting %s…", base_name(file));
 }
@@ -178,6 +180,8 @@ void picture_key(int k)
 static const char *SIZES[] = { "small", "medium", "large" };
 static const char *SIZE_NOTE[] = { "80 × 30 characters", "64 × 24 characters", "53 × 20 characters" };
 static int SIZE_CUR, SIZE_SEL, RESTART;
+/* Sound: button sounds on or off, the music (a piece or off) and one volume; these apply at once. */
+static int SND_ON = 1, MUS = 0, VOLUME = 6, ROW;
 
 static const char *settings_dir(void) { const char *h = getenv("SANT_HOME"); return h && *h ? h : FS.root; }
 static char *settings_path(void) { return settings_dir() ? xasprintf("%s/.sant_os/settings", settings_dir()) : NULL; }
@@ -187,45 +191,84 @@ static void settings_load(void)
     char *p = settings_path(), line[128];
     FILE *f = p ? fopen(p, "r") : NULL;
     SIZE_CUR = 0;
-    while (f && fgets(line, sizeof line, f))
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
         for (int i = 0; i < 3; i++)
-            if (!strncmp(line, "text_size=", 10) && !strncmp(line + 10, SIZES[i], strlen(SIZES[i]))) SIZE_CUR = i;
+            if (!strncmp(line, "text_size=", 10) && !strcmp(line + 10, SIZES[i])) SIZE_CUR = i;
+        if (!strncmp(line, "sound=", 6)) SND_ON = strcmp(line + 6, "off") != 0;
+        if (!strncmp(line, "volume=", 7)) { VOLUME = atoi(line + 7); if (VOLUME < 0) VOLUME = 0; if (VOLUME > 10) VOLUME = 10; }
+        if (!strncmp(line, "music=", 6)) {
+            MUS = -1;
+            for (int i = 0; i < sound_pieces(); i++) if (!strcmp(line + 6, sound_piece_key(i))) MUS = i;
+        }
+    }
     if (f) fclose(f);
     free(p);
 }
 
-static void settings_open(void) { settings_load(); SIZE_SEL = SIZE_CUR; VIEW = V_SETTINGS; }
+static int settings_save(int size)
+{
+    char *dir = xasprintf("%s/.sant_os", settings_dir() ? settings_dir() : "."), *p = settings_path();
+    mkdir(dir, 0755);
+    FILE *f = p ? fopen(p, "w") : NULL;
+    if (f) {
+        fprintf(f, "text_size=%s\nsound=%s\nmusic=%s\nvolume=%d\n", SIZES[size], SND_ON ? "on" : "off",
+                MUS >= 0 ? sound_piece_key(MUS) : "off", VOLUME);
+        fclose(f);
+    }
+    free(dir); free(p);
+    return f != NULL;
+}
+
+static void settings_open(void) { settings_load(); SIZE_SEL = SIZE_CUR; ROW = 0; VIEW = V_SETTINGS; }
+
+static void settings_row(int y, int row, const char *label, const char *value, const char *note)
+{
+    scr_put(y, 4, label, row == ROW ? A_BOLD : 0);
+    char *t = xasprintf(row == ROW ? " ◄ %s ► " : "   %s   ", value);
+    scr_put(y, 18, t, row == ROW ? A_REV | A_BOLD : 0);
+    if (note) scr_put(y + 1, 21, note, A_DIM);
+    free(t);
+}
 
 static void draw_settings(void)
 {
     draw_frame();
     scr_put(3, 3, "Settings", A_BOLD);
-    char *t = xasprintf(" ◄ %s ► ", SIZES[SIZE_SEL]);
-    scr_put(5, 4, "Text size", 0);
-    scr_put(5, 16, t, A_REV | A_BOLD);
-    scr_put(6, 16, SIZE_NOTE[SIZE_SEL], A_DIM);
-    free(t);
-    draw_msg("[←→] Change  [A] Apply  [B] Back", NULL);
+    settings_row(5, 0, "Text size", SIZES[SIZE_SEL], SIZE_NOTE[SIZE_SEL]);
+    settings_row(8, 1, "Button sounds", SND_ON ? "on" : "off", NULL);
+    settings_row(10, 2, "Music", MUS >= 0 ? sound_piece_title(MUS) : "off", NULL);
+    char bar[64] = ""; for (int i = 0; i < 10; i++) strcat(bar, i < VOLUME ? "■" : "□");
+    char *v = xasprintf("%s %d", bar, VOLUME);
+    settings_row(12, 3, "Volume", v, NULL);
+    free(v);
+    draw_msg(ROW == 0 ? "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back" : "[↑↓] Choose  [←→] Change  [B] Back", NULL);
 }
 
 static void settings_key(int k)
 {
-    if (k == K_LEFT && SIZE_SEL > 0) SIZE_SEL--;
-    else if (k == K_RIGHT && SIZE_SEL < 2) SIZE_SEL++;
+    int d = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
+    if (k == K_UP && ROW > 0) ROW--;
+    else if (k == K_DOWN && ROW < 3) ROW++;
     else if (k == K_BACK || k == K_MENU) VIEW = V_DAY;
-    else if (k == K_ENTER) {
+    else if (d && ROW == 0) { SIZE_SEL += d; if (SIZE_SEL < 0) SIZE_SEL = 0; if (SIZE_SEL > 2) SIZE_SEL = 2; }
+    else if ((d || k == K_ENTER) && ROW > 0) {
+        if (ROW == 1) SND_ON = !SND_ON;
+        else if (ROW == 2) { int n = sound_pieces() + 1; MUS = ((MUS + 1 + (d ? d : 1)) % n + n) % n - 1; }  /* pieces, then off */
+        else if (d) { VOLUME += d; if (VOLUME < 0) VOLUME = 0; if (VOLUME > 10) VOLUME = 10; }
+        sound_apply(SND_ON, MUS, VOLUME);
+        if (!settings_save(SIZE_CUR)) snprintf(MSG, sizeof MSG, "Could not save the setting.");
+    }
+    else if (k == K_ENTER && ROW == 0) {
         const char *s = getenv("SANT_SESSION");
         if (!s || strcmp(s, "kiosk")) { snprintf(MSG, sizeof MSG, "Text size only changes on the kiosk display."); return; }
         if (SIZE_SEL == SIZE_CUR) { VIEW = V_DAY; return; }
-        char *dir = xasprintf("%s/.sant_os", settings_dir() ? settings_dir() : "."), *p = settings_path();
-        mkdir(dir, 0755);
-        FILE *f = p ? fopen(p, "w") : NULL;
-        if (f) { fprintf(f, "text_size=%s\n", SIZES[SIZE_SEL]); fclose(f); }
+        int ok = settings_save(SIZE_SEL);
         const char *rt = getenv("XDG_RUNTIME_DIR");
         char *flag = xasprintf("%s/sant_os-restart", rt && *rt ? rt : "/tmp");
         FILE *g = fopen(flag, "w"); if (g) fclose(g);
-        free(dir); free(p); free(flag);
-        if (!f) { snprintf(MSG, sizeof MSG, "Could not save the setting."); return; }
+        free(flag);
+        if (!ok) { snprintf(MSG, sizeof MSG, "Could not save the setting."); return; }
         RESTART = 1;                                       /* leave; the session starts Sant OS again */
     }
 }
@@ -286,6 +329,7 @@ static void draw(void)
 static void handle_key(int k)
 {
     if (k == K_QUIT && VIEW != V_IMAGE) { quit = 1; return; }
+    sound_key(k);
     MSG[0] = 0;
     if (k == K_SELECT) { SHOW_HELP = !SHOW_HELP; return; }
     if (k == K_MENU && VIEW != V_SETTINGS && VIEW != V_IMAGE) { reader_close(); settings_open(); return; }
@@ -313,6 +357,8 @@ int main(int argc, char **argv)
             return 0;
         }
         if (!strcmp(argv[1], "--selftest")) mode = "selftest";
+        else if (!strcmp(argv[1], "--soundtest"))         /* --soundtest out.wav [piece] [seconds] */
+            return sound_test(argc > 2 ? argv[2] : "sant_os_soundtest.wav", argc > 3 ? atoi(argv[3]) : 0, argc > 4 ? atoi(argv[4]) : 30);
         else if (!strcmp(argv[1], "--contacts")) { mode = "contacts"; root_arg = argc > 2 ? argv[2] : NULL; }
         else root_arg = argv[1];
     }
@@ -327,6 +373,8 @@ int main(int argc, char **argv)
     sa.sa_handler = on_winch; sigaction(SIGWINCH, &sa, NULL);
     sa.sa_handler = on_quit; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     term_init();
+    settings_load();
+    sound_apply(SND_ON, MUS, VOLUME);
     update_today();
     SELDAY = TODAY;
     draw();
