@@ -117,6 +117,7 @@ void scr_flush(void)
             if (y != cy || x != cx) { char b[32]; snprintf(b, sizeof b, "\033[%d;%dH", y + 1, x + 1); outs(b); }
             if (c->at != cat || c->fg != cfg) { sgr(c->at, c->fg); cat = c->at; cfg = c->fg; }
             char u[4]; out(u, (size_t)utf8_encode(c->cp, u));
+            if (c->cp == 0x2764) outs("\xef\xb8\x8f");      /* ❤ + VS16: the red emoji heart, two cells */
             int w = cp_width(c->cp);
             *p = *c;
             if (w == 2 && x + 1 < gw) { prev[y * gw + x + 1] = cur[y * gw + x + 1]; x++; }

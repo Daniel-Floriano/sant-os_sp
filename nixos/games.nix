@@ -93,7 +93,7 @@ let
       # The game in its own process group, so Select + Start can end all of it.
       setsid ${pkgs.bash}/bin/bash "$script" < /dev/null &
       game=$!
-      ${santPad}/bin/sant-pad --quit-combo &
+      SANT_VOLUME=/run/current-system/sw/bin/sant-volume ${santPad}/bin/sant-pad --quit-combo &
       combo=$!
       wait -n "$game" "$combo"
       if kill -0 "$game" 2>/dev/null; then

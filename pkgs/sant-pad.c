@@ -19,6 +19,11 @@
  *        sant-pad --map           print the mapping and exit
  *        sant-pad --quit-combo    no keyboard: just wait until Select and Start are held together,
  *                                 then exit (sant_play uses it to end a game)
+ *        sant-pad --idle-suspend SECS   also put the handheld to sleep after SECS with no button
+ *                                 pressed, unless the file $SANT_AWAKE was touched in the last 90 s
+ *                                 (Sant OS touches it while focus mode plays)
+ *
+ * In every mode the volume keys run "$SANT_VOLUME up" / "$SANT_VOLUME down", when it is set.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -32,6 +37,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 struct map { int from; int to; const char *name; };
@@ -177,6 +184,36 @@ static void scan(void)
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
+/* ---- volume keys and sleeping when idle ---- */
+static int idle_secs;                /* 0: never */
+static double last_input;
+
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec / 1e9; }
+
+static void run(const char *cmd, const char *arg)            /* start it and carry on (SIGCHLD is ignored) */
+{
+    if (fork() == 0) { execlp(cmd, cmd, arg, (char *)NULL); _exit(127); }
+}
+
+static void common_event(const struct input_event *ev)       /* any device, any mode */
+{
+    if (ev->type != EV_KEY) return;
+    last_input = now_s();
+    const char *vol = getenv("SANT_VOLUME");
+    if (vol && *vol && ev->value && (ev->code == KEY_VOLUMEUP || ev->code == KEY_VOLUMEDOWN))
+        run(vol, ev->code == KEY_VOLUMEUP ? "up" : "down");
+}
+
+static void idle_check(void)
+{
+    if (!idle_secs || now_s() - last_input < idle_secs) return;
+    const char *aw = getenv("SANT_AWAKE"); struct stat st;
+    if (aw && *aw && stat(aw, &st) == 0 && time(NULL) - st.st_mtime < 90) { last_input = now_s(); return; }
+    log_printf("idle for %d s: sleeping\n", idle_secs);
+    run("systemctl", "suspend");
+    last_input = now_s();
+}
+
 /* --quit-combo: read the buttons (without taking them from the game) and exit 0 once Select and
  * Start are down at the same time. Exits 1 if stopped first. */
 static int quit_combo(void)
@@ -192,6 +229,7 @@ static int quit_combo(void)
             if (!(pf[i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                common_event(&ev);
                 if (!is_gamepad[i] || ev.type != EV_KEY || ev.value == 2) continue;
                 if (ev.code == BTN_SELECT) sel = ev.value;
                 if (ev.code == BTN_START)  start = ev.value;
@@ -215,6 +253,9 @@ int main(int argc, char **argv)
         }
     }
 
+    for (int a = 1; a + 1 < argc; a++) if (strcmp(argv[a], "--idle-suspend") == 0) idle_secs = atoi(argv[a + 1]);
+    signal(SIGCHLD, SIG_IGN);
+    last_input = now_s();
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
     if (argc > 1 && strcmp(argv[1], "--quit-combo") == 0) return quit_combo();
@@ -228,11 +269,13 @@ int main(int argc, char **argv)
         for (int i = 0; i < ndev; i++) { pf[i].fd = fds[i]; pf[i].events = POLLIN; pf[i].revents = 0; }
         int r = poll(pf, (nfds_t)ndev, 2000);
         if (r < 0 && errno != EINTR) break;
+        idle_check();
         for (int i = 0; i < ndev && r > 0; i++) {
             if (!(pf[i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(fds[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
                 log_event(i, &ev);
+                common_event(&ev);
                 if (!is_gamepad[i]) continue;                            /* logged only */
                 if (ev.type == EV_KEY && ev.value != 2) {               /* ignore the source's own repeats */
                     int key = map_code(ev.code);

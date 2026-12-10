@@ -1,5 +1,6 @@
 /* views.c: the frame, the header, the day view (People / Places / Things) and the month view.
  * Same layout and formulas as the prototype (sant-os.sh v0.9.1). */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,13 +36,39 @@ void update_today(void)
 
 static void center(int row, const char *s) { scr_put(row, (W - str_width(s)) / 2, s, 0); }
 
+/* Battery as one heart that changes colour every 25%: 💚 💛 🧡 ❤. Empty when there is no battery.
+ * SANT_BATTERY names a capacity file instead (for tests). */
+static const char *battery_heart(void)
+{
+    static const char *H4[4] = { "❤", "🧡", "💛", "💚" };   /* ❤ is drawn with VS16 (term.c) */
+    const char *env = getenv("SANT_BATTERY");
+    int cap = -1;
+    char p[300], t[32];
+    FILE *f;
+    if (env && *env) { if ((f = fopen(env, "r"))) { if (fscanf(f, "%d", &cap) != 1) cap = -1; fclose(f); } }
+    else {
+        DIR *d = opendir("/sys/class/power_supply"); struct dirent *de;
+        while (d && cap < 0 && (de = readdir(d))) {
+            if (de->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", de->d_name);
+            if (!(f = fopen(p, "r"))) continue;
+            int bat = fgets(t, sizeof t, f) && !strncmp(t, "Battery", 7); fclose(f);
+            snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", de->d_name);
+            if (bat && (f = fopen(p, "r"))) { if (fscanf(f, "%d", &cap) != 1) cap = -1; fclose(f); }
+        }
+        if (d) closedir(d);
+    }
+    if (cap < 0) return "";
+    return H4[cap > 75 ? 3 : cap > 50 ? 2 : cap > 25 ? 1 : 0];
+}
+
 static void draw_header(void)
 {
     char line[256];
     i64 y; int m, d;
     update_today();
     civil_from_days(SELDAY, &y, &m, &d);
-    const char *moon = MOON[moon_phase8(SELDAY * 86400 + 43200)];
+    const char *moon = MOON[moon_phase8(SELDAY * 86400 + 43200)], *heart = battery_heart();
     if (SELDAY == TODAY) {
         char weather[200] = "";
         const char *wf = getenv("SANT_WEATHER_FILE");
@@ -66,9 +93,10 @@ static void draw_header(void)
             fclose(f);
         }
         free(def);
-        snprintf(line, sizeof line, "%04lld.%02d.%02d  %02d:%02d  %s%s%s", (long long)y, m, d, TH, TN, moon, *weather ? "  " : "", weather);
+        snprintf(line, sizeof line, "%04lld.%02d.%02d  %02d:%02d  %s%s%s%s%s", (long long)y, m, d, TH, TN, moon,
+                 *heart ? "  " : "", heart, *weather ? "  " : "", weather);
     } else {
-        snprintf(line, sizeof line, "%04lld.%02d.%02d  %s", (long long)y, m, d, moon);
+        snprintf(line, sizeof line, "%04lld.%02d.%02d  %s%s%s", (long long)y, m, d, moon, *heart ? "  " : "", heart);
     }
     center(1, line);
 }

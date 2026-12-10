@@ -364,6 +364,13 @@ int main(int argc, char **argv)
         } else if (input_pending_esc()) input_flush_esc();
         for (int k; (k = input_next()) != K_NONE && !quit; ) handle_key(k);
         reader_tick();
+        static long long touched;                          /* focus mode playing: tell sant-pad not to sleep */
+        if (reader_due_ms() >= 0 && now_ms() - touched > 30000) {
+            const char *rt = getenv("XDG_RUNTIME_DIR");
+            char *aw = xasprintf("%s/sant_os-awake", rt && *rt ? rt : "/tmp");
+            FILE *f = fopen(aw, "w"); if (f) fclose(f);
+            free(aw); touched = now_ms();
+        }
         draw();
     }
     if (VIEW == V_IMAGE) image_hide();

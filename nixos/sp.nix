@@ -34,6 +34,7 @@ let
     mountpoint -q "$d" || exit 0
     for delay in 15 60 120; do      # not at 0 s: the SD card is busy booting then
       sleep "$delay"
+      [ "$delay" = 15 ] && ${batteryLog} boot
       dmesg > "$d/dmesg.txt" 2>&1
       cat /proc/bus/input/devices > "$d/input-devices.txt" 2>&1
       {
@@ -54,6 +55,23 @@ let
   '';
 
   mkimage = "${pkgs.buildPackages.ubootTools}/bin/mkimage";
+
+  # The volume keys (through sant-pad): every playback volume on the sound card, 5% a press.
+  santVolume = pkgs.writeShellScriptBin "sant-volume" ''
+    step=5%+; [ "$1" = down ] && step=5%-
+    ${pkgs.alsa-utils}/bin/amixer -c 0 scontrols | ${pkgs.gnused}/bin/sed -n "s/^Simple mixer control '\(.*\)',\([0-9]*\)$/\1,\2/p" |
+      while IFS= read -r ctl; do
+        case $(${pkgs.alsa-utils}/bin/amixer -c 0 sget "$ctl" 2>/dev/null) in
+          *pvolume*) ${pkgs.alsa-utils}/bin/amixer -q -c 0 sset "$ctl" "$step" unmute 2>/dev/null || ${pkgs.alsa-utils}/bin/amixer -q -c 0 sset "$ctl" "$step" ;;
+        esac
+      done
+  '';
+
+  batteryLog = pkgs.writeShellScript "sant_os-battery-log" ''
+    cap=; for b in /sys/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && cap=$(cat $b/capacity) st=$(cat $b/status); done
+    echo "$(${pkgs.coreutils}/bin/date '+%F %T') $1 battery=''${cap:-?}% ''${st:-} sleep=$(cat /sys/power/mem_sleep 2>/dev/null)" >> /boot/firmware/battery-log.txt
+    sync
+  '';
 
   # ROCKNIX ships one device tree per panel revision of the SP. Default is the original panel;
   # an empty file named "panel-v2" on the SD card's FAT partition selects the v2 panel.
@@ -189,7 +207,7 @@ in
   services.getty.extraArgs = [ "--noissue" "--nohostname" "--nohints" ];
   users.motd = "";
 
-  environment.systemPackages = [ santOs santPad ] ++ lib.optional (!config.sant_os.trim.enable) pkgs.nano;
+  environment.systemPackages = [ santOs santPad santVolume ] ++ lib.optional (!config.sant_os.trim.enable) pkgs.nano;
   environment.defaultPackages = lib.mkForce [ ];
   documentation.enable = false;
 
@@ -203,13 +221,34 @@ in
 
   # The buttons become keyboard keys.
   # --log records every button press (with its real event code) in button-log.txt on the FAT partition.
+  # ---- battery and sleep ---------------------------------------------------------------
+  # Closing the lid or a short press of the power button puts the handheld to sleep; holding the
+  # power button switches it off. sant-pad also puts it to sleep after 10 minutes with no button
+  # pressed (not while focus mode plays, or while a game runs: sant-pad is stopped then).
+  services.logind.settings.Login = {
+    HandleLidSwitch = "suspend";
+    HandleLidSwitchExternalPower = "suspend";
+    HandlePowerKey = "suspend";
+    HandlePowerKeyLongPress = "poweroff";
+  };
+  # battery-log.txt on the FAT partition: the battery level at every sleep and wake, so standby
+  # drain can be measured (percent lost per hour asleep).
+  systemd.services.sant_os-sleep-log = {
+    description = "Sant OS: note the battery level at sleep and wake";
+    wantedBy = [ "sleep.target" ];
+    before = [ "sleep.target" ];
+    unitConfig.StopWhenUnneeded = true;
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${batteryLog} sleep"; ExecStop = "${batteryLog} wake"; };
+  };
+
   systemd.services.sant-pad = {
     description = "Sant OS: gamepad buttons as keyboard keys";
     wantedBy = [ "multi-user.target" ];
     wants = [ "boot-firmware.mount" ];
     after = [ "boot-firmware.mount" ];
     serviceConfig = {
-      ExecStart = "${santPad}/bin/sant-pad --log /boot/firmware/button-log.txt";
+      ExecStart = "${santPad}/bin/sant-pad --idle-suspend 600 --log /boot/firmware/button-log.txt";
+      Environment = [ "SANT_VOLUME=${santVolume}/bin/sant-volume" "SANT_AWAKE=/run/user/1000/sant_os-awake" ];
       Restart = "always";
       RestartSec = 2;
     };
