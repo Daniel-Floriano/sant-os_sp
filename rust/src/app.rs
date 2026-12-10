@@ -15,6 +15,9 @@ use core::sync::atomic::Ordering;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "net.rs"]
+mod net;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const TITLE_1: &str = "█▄ █ █▀█ █ █ █▀█ █▀"; // "Nouns" in two rows of block letters
@@ -47,7 +50,7 @@ const BLOCKS: [&str; 37] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View { Day, Month, Reader, Contents, Focus, Picture, Settings, Library }
+enum View { Day, Month, Reader, Contents, Focus, Picture, Settings, Library, Network, Wifi, Keys, Bt }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThingKind { Book, Picture, Note, Port }
@@ -116,6 +119,7 @@ pub struct App {
     mus: Option<usize>,
     volume: i32,
     row: usize,          // the settings row chosen
+    net: net::Net,       // Menu > Network
     pane: Vec<(String, usize, String, char)>, // label, indent, text, style (b d n r)
 }
 
@@ -140,7 +144,7 @@ impl App {
             t: Term::new(), s: Screen::new(), w: 80, h: 24, y1: 0, ltop: 0, lbot: 0, ih: 2, slots: 1, lx: 0, lw: 24, px: 0, pw: 30,
             view: View::Day, home_view: View::Day, item: 0, lsel: [0; 3], libsel: 0, root_arg, selday: 0, today: 0, th: 0, tn: 0,
             msg: String::new(), help: true, quit: false, root_dir, root_err, files, people, things: Vec::new(), places, r: None,
-            pic: 0, fb: None, size_cur: 0, size_sel: 0, snd_on: true, mus: Some(0), volume: 6, row: 0, pane: Vec::new(),
+            pic: 0, fb: None, size_cur: 0, size_sel: 0, snd_on: true, mus: Some(0), volume: 6, row: 0, net: Default::default(), pane: Vec::new(),
         };
         a.build_things();
         a
@@ -172,6 +176,14 @@ impl App {
     }
 
     /// The files card went in or out: read the files again from the folder that should be shown.
+    /// The same card, read again (a news sync has put new books on it).
+    fn reload_files(&mut self) {
+        let Some(root) = self.root_dir.clone() else { return };
+        self.files = Files::scan(&root);
+        self.people = crate::vcf::load(&self.files.vcf);
+        self.build_things();
+    }
+
     fn follow_card(&mut self) {
         let want = files::pick_root(self.root_arg.as_deref());
         if self.root_arg.is_some() { return; }
@@ -714,15 +726,21 @@ impl App {
         self.settings_row(10, 2, "Music", m, "");
         let bar: String = (0..10).map(|i| if i < self.volume { '■' } else { '□' }).collect();
         self.settings_row(12, 3, "Volume", &format!("{} {}", bar, self.volume), "");
-        self.draw_msg(if self.row == 0 { "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back" } else { "[↑↓] Choose  [←→] Change  [B] Back" }, "");
+        let on = self.row == 4;
+        self.put(14, 4, "Network", if on { BOLD } else { 0 });
+        self.put(14, 18, if on { " Wi-Fi, VPN, Bluetooth, news ► " } else { "   Wi-Fi, VPN, Bluetooth, news   " }, if on { REV | BOLD } else { 0 });
+        self.draw_msg(match self.row { 0 => "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back", 4 => "[↑↓] Choose  [A] Open  [B] Back",
+            _ => "[↑↓] Choose  [←→] Change  [B] Back" }, "");
     }
 
     fn settings_key(&mut self, k: Key) {
         let d: i32 = match k { Key::Left => -1, Key::Right => 1, _ => 0 };
         match k {
             Key::Up => self.row = self.row.saturating_sub(1),
-            Key::Down => self.row = (self.row + 1).min(3),
+            Key::Down => self.row = (self.row + 1).min(4),
             Key::Back | Key::Menu => self.view = View::Day,
+            Key::Enter | Key::Right if self.row == 4 => self.network_open(),
+            _ if self.row == 4 => {}
             Key::Left | Key::Right if self.row == 0 => self.size_sel = (self.size_sel as i32 + d).clamp(0, 2) as usize,
             Key::Left | Key::Right | Key::Enter if self.row > 0 => {
                 match self.row {
@@ -1201,6 +1219,7 @@ impl App {
             View::Day | View::Library => self.draw_day(),
             View::Month => self.draw_month(),
             View::Settings => self.draw_settings(),
+            View::Network | View::Wifi | View::Keys | View::Bt => self.network_draw(),
             _ => self.reader_draw(),
         }
         self.s.flush(&mut self.t);
@@ -1213,6 +1232,7 @@ impl App {
         match k {
             Key::Select => self.help = !self.help,
             Key::Menu if self.view != View::Settings && self.view != View::Picture => { self.reader_close(); self.settings_open(); }
+            Key::Home if self.view == View::Keys => self.keys_key(k), // Start is "done" on the keyboard
             Key::Home => { // home: today's day view, from anywhere
                 if self.view == View::Picture { self.image_hide(); }
                 self.reader_close();
@@ -1225,6 +1245,7 @@ impl App {
                 View::Month => self.month_key(k),
                 View::Picture => self.picture_key(if k == Key::Quit { Key::Back } else { k }),
                 View::Settings => self.settings_key(k),
+                View::Network | View::Wifi | View::Keys | View::Bt => self.network_key(k),
                 _ => self.reader_key(k),
             },
         }
@@ -1247,6 +1268,7 @@ impl App {
             }
             RESIZED.store(false, Ordering::Relaxed);
             self.reader_tick();
+            if self.network_tick() { self.reload_files(); } // new books from a news sync
             if self.reader_due().is_some() && touched.map_or(true, |t: Instant| t.elapsed() > Duration::from_secs(30)) {
                 // focus mode is playing: tell sant-pad not to put the handheld to sleep
                 let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into());

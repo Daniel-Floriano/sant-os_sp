@@ -3,7 +3,7 @@ CC      ?= cc
 CFLAGS  ?= -O2
 override CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra
 PREFIX  ?= /usr/local
-SRC      = main.c views.c reader.c epub.c vcard.c files.c state.c image.c input.c term.c text.c sound.c
+SRC      = main.c views.c reader.c epub.c vcard.c files.c state.c image.c input.c term.c text.c sound.c network.c
 LDLIBS  += -lm -lpthread -ldl
 OBJ      = $(SRC:.c=.o)
 

@@ -244,15 +244,19 @@ static void draw_settings(void)
     char *v = xasprintf("%s %d", bar, VOLUME);
     settings_row(12, 3, "Volume", v, NULL);
     free(v);
-    draw_msg(ROW == 0 ? "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back" : "[↑↓] Choose  [←→] Change  [B] Back", NULL);
+    scr_put(14, 4, "Network", ROW == 4 ? A_BOLD : 0);
+    scr_put(14, 18, ROW == 4 ? " Wi-Fi, VPN, Bluetooth, news ► " : "   Wi-Fi, VPN, Bluetooth, news   ", ROW == 4 ? A_REV | A_BOLD : 0);
+    draw_msg(ROW == 0 ? "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back" : ROW == 4 ? "[↑↓] Choose  [A] Open  [B] Back"
+             : "[↑↓] Choose  [←→] Change  [B] Back", NULL);
 }
 
 static void settings_key(int k)
 {
     int d = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0;
     if (k == K_UP && ROW > 0) ROW--;
-    else if (k == K_DOWN && ROW < 3) ROW++;
+    else if (k == K_DOWN && ROW < 4) ROW++;
     else if (k == K_BACK || k == K_MENU) VIEW = V_DAY;
+    else if (ROW == 4) { if (k == K_ENTER || k == K_RIGHT) network_open(); }
     else if (d && ROW == 0) { SIZE_SEL += d; if (SIZE_SEL < 0) SIZE_SEL = 0; if (SIZE_SEL > 2) SIZE_SEL = 2; }
     else if ((d || k == K_ENTER) && ROW > 0) {
         if (ROW == 1) SND_ON = !SND_ON;
@@ -324,6 +328,7 @@ static void draw(void)
     if (VIEW == V_DAY || VIEW == V_LIBRARY) draw_day();
     else if (VIEW == V_MONTH) draw_month();
     else if (VIEW == V_SETTINGS) draw_settings();
+    else if (network_view(VIEW)) network_draw();
     else reader_draw();
     scr_flush();
 }
@@ -335,7 +340,7 @@ static void handle_key(int k)
     MSG[0] = 0;
     if (k == K_SELECT) { SHOW_HELP = !SHOW_HELP; return; }
     if (k == K_MENU && VIEW != V_SETTINGS && VIEW != V_IMAGE) { reader_close(); settings_open(); return; }
-    if (k == K_START) {                                    /* home: today's day view, from anywhere */
+    if (k == K_START && VIEW != V_KEYS) {                  /* home: today's day view, from anywhere (but Start types "done" on the keyboard) */
         if (VIEW == V_IMAGE) image_hide();
         reader_close();
         VIEW = V_DAY; update_today(); SELDAY = TODAY;
@@ -346,6 +351,7 @@ static void handle_key(int k)
     case V_MONTH: month_key(k); break;
     case V_IMAGE: picture_key(k == K_QUIT ? K_BACK : k); break;
     case V_SETTINGS: settings_key(k); if (RESTART) quit = 1; break;
+    case V_NETWORK: case V_WIFI: case V_KEYS: case V_BT: network_key(k); break;
     default: reader_key(k);
     }
 }
@@ -412,6 +418,7 @@ int main(int argc, char **argv)
         } else if (input_pending_esc()) input_flush_esc();
         for (int k; (k = input_next()) != K_NONE && !quit; ) handle_key(k);
         reader_tick();
+        if (network_tick()) load_all(pick_root(root_arg), argv[0]);   /* new books from a news sync */
         static long long touched;                          /* focus mode playing: tell sant-pad not to sleep */
         if (reader_due_ms() >= 0 && now_ms() - touched > 30000) {
             const char *rt = getenv("XDG_RUNTIME_DIR");

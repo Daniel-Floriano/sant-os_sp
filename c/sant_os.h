@@ -111,7 +111,8 @@ int  sound_test(const char *path, int piece, int secs);    /* render to a WAV fi
 long long now_ms(void);
 
 /* ---- the screens of Sant OS (views.c, reader.c, main.c) ---- */
-enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS, V_LIBRARY };
+enum view { V_DAY, V_MONTH, V_READER, V_CONTENTS, V_FOCUS, V_IMAGE, V_SETTINGS, V_LIBRARY,
+            V_NETWORK, V_WIFI, V_KEYS, V_BT };
 enum { T_BOOK, T_PICTURE, T_NOTE, T_PORT };
 
 typedef struct {
@@ -152,6 +153,13 @@ void reader_key(int k);
 long reader_due_ms(void);             /* ms until focus mode shows the next word, or -1 */
 void reader_tick(void);
 void reader_close(void);
+
+/* network.c: Menu > Network (Wi-Fi, VPN, ad blocking, Bluetooth, news sync) */
+void network_open(void);
+void network_draw(void);
+void network_key(int k);
+int  network_view(int v);
+int  network_tick(void);              /* call often; 1 when a news sync has just ended */
 
 /* pictures */
 void picture_open(int thing_index);
