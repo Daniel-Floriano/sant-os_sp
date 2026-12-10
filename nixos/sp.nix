@@ -1,5 +1,5 @@
 # NixOS for the Anbernic RG35XX SP: boots to Sant OS on the built-in screen, driven by the buttons.
-# Deliberately minimal: no network, no audio, no suspend. Just boot, display, buttons, Sant OS.
+# Deliberately minimal: the network is off until asked for, and goes only through the VPN. Just boot, display, buttons, Sant OS.
 { config, lib, pkgs, modulesPath, rocknix, uboot-src, linux-src, ... }:
 
 let
@@ -102,6 +102,9 @@ in
 
   # Native games (games.nix): ports run as they come, from a .sh at the files card's root.
   sant_os.games.enable = true;
+
+  # Networking (network.nix): Wi-Fi off until asked for, everything out through the VPN or not at all.
+  sant_os.network.enable = true;
 
   # ---- network: off unless sant_os.network.enable = true (then see network.nix) -------------
   # Offline like firmware: no DHCP client, no Wi-Fi, and the Wi-Fi drivers are kept from loading.
