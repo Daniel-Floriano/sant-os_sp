@@ -436,7 +436,7 @@ impl App {
         if self.lib() {
             let it = self.item;
             self.item = THINGS; // the library is all things, in Things' colour
-            self.block_text(4, 4, "LIBRARY", true);
+            self.block_text(4, 4, "DATA", true);
             self.draw_list();
             self.item = it;
             return self.draw_msg("[A] Open  [B] Calendar  [Start] Today  [Menu] Settings", "");
@@ -619,7 +619,7 @@ impl App {
         for yy in y0 + 1..y1 { self.put(yy, x0, "┃", 0); self.put(yy, x1, "┃", 0); }
         self.put(y1, x0, "┗", 0); self.s.fill(y1, x0 + 1, "━", cw, 0); self.put(y1, x1, "┛", 0);
         self.put(y0 + 1, x0 + 2, &d.to_string(), BOLD); // keep the selected number bold
-        self.draw_msg("[A] Open day  [←→] Day  [↑↓] Week  [B] Library", "");
+        self.draw_msg("[A] Open day  [←→] Day  [↑↓] Week  [B] Data", "");
     }
 
     fn month_key(&mut self, k: Key) {

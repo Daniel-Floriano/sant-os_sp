@@ -21,8 +21,8 @@ static int TH, TN;                                         /* the time now, hour
  * Text colour only; secondary text stays dim. Background and normal text come from the terminal. */
 static const uint32_t HUE[3] = { 0xd08770, 0xa3be8c, 0x88c0d0 };   /* People nord12, Places nord14, Things nord8 */
 #define hue_now(item) HUE[item]
-#define LIBRARY_NAME "LIBRARY"                            /* B from the calendar: every file */
-#define LIBRARY_LABEL "Library"
+#define LIBRARY_NAME "DATA"                               /* B from the calendar: every file */
+#define LIBRARY_LABEL "Data"
 static int block_text(int y, int x, const char *text, int draw);
 
 void update_today(void)
