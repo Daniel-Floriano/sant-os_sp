@@ -119,6 +119,20 @@ pub struct App {
     pane: Vec<(String, usize, String, char)>, // label, indent, text, style (b d n r)
 }
 
+/// The battery as one heart that changes colour every 25%: 💚 💛 🧡 ❤ (empty with no battery).
+/// SANT_BATTERY names a capacity file instead, for tests.
+fn battery_heart() -> &'static str {
+    let read = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|s| s.split_whitespace().next()?.parse::<i32>().ok());
+    let cap = match std::env::var("SANT_BATTERY").ok().filter(|s| !s.is_empty()) {
+        Some(f) => read(f.into()),
+        None => std::fs::read_dir("/sys/class/power_supply").ok().and_then(|d| d.flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .find(|e| std::fs::read_to_string(e.path().join("type")).map_or(false, |t| t.starts_with("Battery")))
+            .and_then(|e| read(e.path().join("capacity")))),
+    };
+    match cap { None => "", Some(c) if c > 75 => "💚", Some(c) if c > 50 => "💛", Some(c) if c > 25 => "🧡", _ => "❤" }
+}
+
 impl App {
     pub fn new(root_arg: Option<String>, root_dir: Option<PathBuf>, root_err: String, files: Files, people: Vec<Person>) -> App {
         let places = Places::load(root_dir.as_deref());
@@ -192,6 +206,8 @@ impl App {
         self.update_today();
         let (y, m, d) = civil_from_days(self.selday);
         let moon = moon_face(self.selday * 86400 + 43200);
+        let heart = battery_heart();
+        let heart = if heart.is_empty() { String::new() } else { format!("  {}", heart) };
         let line = if self.selday == self.today {
             let home = std::env::var("HOME").unwrap_or_default();
             let wf = std::env::var("SANT_WEATHER_FILE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
@@ -203,9 +219,9 @@ impl App {
             let weather: String = std::fs::read(&wf).ok().map(|b| {
                 String::from_utf8_lossy(&b).split('\n').next().unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect()
             }).unwrap_or_default();
-            format!("{:04}.{:02}.{:02}  {:02}:{:02}  {}{}{}", y, m, d, self.th, self.tn, moon, if weather.is_empty() { "" } else { "  " }, weather)
+            format!("{:04}.{:02}.{:02}  {:02}:{:02}  {}{}{}{}", y, m, d, self.th, self.tn, moon, heart, if weather.is_empty() { "" } else { "  " }, weather)
         } else {
-            format!("{:04}.{:02}.{:02}  {}", y, m, d, moon)
+            format!("{:04}.{:02}.{:02}  {}{}", y, m, d, moon, heart)
         };
         let x = (self.w - dwidth(&line) as i64) / 2;
         self.put(1, x, &line, 0);
@@ -1221,6 +1237,7 @@ impl App {
         self.update_today();
         self.selday = self.today;
         self.draw();
+        let mut touched = None;
         while !self.quit && !QUIT.load(Ordering::Relaxed) {
             let wait = self.reader_due().map_or(1000, |d| d.as_millis().min(1000) as i32); // keep the clock current
             let key = self.t.key(wait);
@@ -1230,6 +1247,12 @@ impl App {
             }
             RESIZED.store(false, Ordering::Relaxed);
             self.reader_tick();
+            if self.reader_due().is_some() && touched.map_or(true, |t: Instant| t.elapsed() > Duration::from_secs(30)) {
+                // focus mode is playing: tell sant-pad not to put the handheld to sleep
+                let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into());
+                let _ = std::fs::write(PathBuf::from(rt).join("sant_os-awake"), "");
+                touched = Some(Instant::now());
+            }
             self.draw();
         }
         if self.view == View::Picture { self.image_hide(); }

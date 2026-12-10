@@ -102,6 +102,7 @@ impl Screen {
             }
             let mut b = [0u8; 4];
             t.s(c.0.encode_utf8(&mut b));
+            if c.0 == '\u{2764}' { t.s("\u{fe0f}"); } // ❤ + VS16: the red emoji heart, two cells
             self.prev[i] = c;
             let mut nx = x + 1;
             if crate::text::cwidth(c.0) == 2 && x + 1 < self.w { self.prev[i + 1] = self.cur[i + 1]; i += 1; nx += 1; }
