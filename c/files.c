@@ -1,4 +1,5 @@
 /* files.c: find the root folder and sort its files by type. */
+#include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
@@ -49,10 +50,25 @@ static int ext_type(const char *name)
     return -1;
 }
 
-static int has_port(const char *dir, const char *name)    /* is there a <name>.sh beside it (any case) */
+/* Is <dir>/<name> a game's own folder? Either a <name>.sh sits beside it (any case), or a .sh beside
+ * it names it: every port sets GAMEDIR="/$directory/ports/<folder>". */
+static int has_port(const char *dir, const char *name)
 {
     DIR *d = opendir(dir); struct dirent *de; size_t n = strlen(name); int yes = 0;
-    while (d && !yes && (de = readdir(d))) yes = !strncasecmp(de->d_name, name, n) && !strcasecmp(de->d_name + n, ".sh");
+    while (d && !yes && (de = readdir(d))) {
+        size_t l = strlen(de->d_name);
+        if (l < 4 || strcasecmp(de->d_name + l - 3, ".sh")) continue;
+        if (l == n + 3 && !strncasecmp(de->d_name, name, n)) { yes = 1; break; }
+        char *p = xasprintf("%s/%s", dir, de->d_name), line[1024];
+        FILE *f = fopen(p, "r");
+        while (f && !yes && fgets(line, sizeof line, f))
+            for (char *q = line; !yes && (q = strstr(q, "ports/")); q += 6) {
+                char c = q[6 + n];
+                yes = !strncmp(q + 6, name, n) && !(isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.');
+            }
+        if (f) fclose(f);
+        free(p);
+    }
     if (d) closedir(d);
     return yes;
 }
