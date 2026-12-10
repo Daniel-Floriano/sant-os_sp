@@ -103,13 +103,14 @@ in
   # Native games (games.nix): ports run as they come, from a .sh at the files card's root.
   sant_os.games.enable = true;
 
-  # ---- network: off unless sant_os.network.enable = true -----------------------------------
+  # ---- network: off unless sant_os.network.enable = true (then see network.nix) -------------
   # Offline like firmware: no DHCP client, no Wi-Fi, and the Wi-Fi drivers are kept from loading.
-  # The kernel still has its network support, so this one option turns it all back on.
-  networking.useDHCP = config.sant_os.network.enable;
-  networking.dhcpcd.enable = config.sant_os.network.enable;
-  networking.wireless.enable = config.sant_os.network.enable;
-  networking.firewall.enable = config.sant_os.network.enable;
+  # With the switch on, network.nix brings Wi-Fi (iwd, which does its own DHCP), the VPN with its
+  # kill switch (its own nftables rules, in place of NixOS's firewall) and ad blocking.
+  networking.useDHCP = false;
+  networking.dhcpcd.enable = false;
+  networking.wireless.enable = false;
+  networking.firewall.enable = false;
   boot.blacklistedKernelModules = lib.mkIf (!config.sant_os.network.enable)
     [ "rtw88_8821cs" "rtw88_8821c" "rtw88_sdio" "rtw88_core" "bluetooth" "btusb" "hci_uart" ];
 
