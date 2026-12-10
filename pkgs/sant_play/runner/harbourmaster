@@ -1,0 +1,7 @@
+#!/bin/bash
+# Ports call "harbourmaster runtime_check <runtime>.squashfs" to download a missing runtime.
+# Sant OS is offline: say which file to put on the card instead.
+for a in "$@"; do case "$a" in *.squashfs) want="$a" ;; esac; done
+msg="This game needs ${want:-a runtime file}. Copy it to the root of the files card."
+echo "$msg"; printf '%s\n' "$msg" > /dev/tty1 2>/dev/null; sleep 5
+exit 1

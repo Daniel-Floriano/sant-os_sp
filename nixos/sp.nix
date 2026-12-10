@@ -82,7 +82,7 @@ in
   system.stateVersion = "25.11";
   networking.hostName = "sant_os";
 
-  # Native games (games.nix): each game's own program, started from a .sh at the files card's root.
+  # Native games (games.nix): ports run as they come, from a .sh at the files card's root.
   sant_os.games.enable = true;
 
   # ---- network: off unless sant_os.network.enable = true -----------------------------------

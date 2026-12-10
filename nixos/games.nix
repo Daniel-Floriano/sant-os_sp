@@ -1,29 +1,30 @@
-# The games switch (sant_os.games.enable): runs native games, such as recompiled and decompiled
-# games, on the handheld. No emulators, and no PortMaster: each game's own Linux program runs
-# straight on the CPU and GPU.
+# The games switch (sant_os.games.enable): runs native games, such as the recompiled and decompiled
+# games from github.com/JeodC/RHH-Ports, on the handheld. No emulators: each game is its own
+# Linux program running straight on the CPU and GPU.
 #
 # What it adds to the image (about 60 MB): the Mali-G31 GPU driver (Mesa, Panfrost only), SDL2 on
 # SDL3 with KMS/DRM and ALSA only, sound, nix-ld (so prebuilt Linux programs can find their
-# libraries on NixOS), 7-Zip for first-time setup steps, and the sant_play launcher.
+# libraries on NixOS), 7-Zip, and the port runner and sant_play launcher below.
 #
-# A game is two things at the root of the files card (Daniel's layout, no other folders):
-#   <card>/<name>.sh     its launch file: a few lines that set the game up and start its program
-#   <card>/<name>/       the game's own files (the program, its libraries, your game data)
-# Sant OS's files view shows the .sh and hides the folder of the same name.
+# The port runner (pkgs/sant_play/runner, at /opt/tools/PortMaster) answers the calls that a
+# PortMaster-style port's launch script makes, so ports run exactly as they come, with no
+# PortMaster on the card. Everything sits at the root of the files card (Daniel's layout):
+#   <Game>.sh               a port's launch script, as it comes in the port's zip
+#   <game>/                 that port's folder, with your game data added
+#   <runtime>.squashfs      a runtime file, for the few ports that need one (GameMaker, Solarus, ...)
+# Ports expect all of that in /roms/ports, so /roms/ports points at the card's root.
 #
-# sant_play <card>/<name>.sh pauses Sant OS and its button-to-keys service, runs the launch file as
+# sant_play <card>/<Game>.sh pauses Sant OS and its button-to-keys service, runs the script as
 # root straight on the screen through the GPU, and brings Sant OS back when the game quits.
 # Select + Start together always ends the game. Each run's output goes to
 # <card>/.sant_os/sant_play.log.
-#
-# A launch file gets these from sant_play: SDL_GAMECONTROLLERCONFIG for the handheld's buttons
-# (Anbernic layout), SDL on KMS/DRM and ALSA, the GPU driver's paths, nix-ld, and its folder as
-# the working directory's sibling: the launch file's own directory is the card's root.
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.sant_os;
   santPad = pkgs.callPackage ../pkgs/sant-pad.nix { };
+  gptokeyb = pkgs.callPackage ../pkgs/gptokeyb.nix { SDL2 = stack.sdl2'; };
+  runner = pkgs.callPackage ../pkgs/sant_os-port-runner.nix { inherit gptokeyb; };
   stack = pkgs.callPackage ../pkgs/sant_os-games-stack.nix { };
 
   padMapping = pkgs.writeShellApplication {
@@ -70,6 +71,11 @@ let
     esac
     [ -f "$script" ] || { echo "sant_play: no such file: $script" >&2; exit 1; }
     mkdir -p "$SANT_ROOT/.sant_os"; log="$SANT_ROOT/.sant_os/sant_play.log"
+
+    # Ports' paths: /roms/ports/<game> and /roms/ports/<runtime>.squashfs are on the card's root.
+    [ -L /roms ] && rm -f /roms
+    mkdir -p /roms
+    ln -sfn "$SANT_ROOT" /roms/ports
 
     # Pause Sant OS: the game gets the screen, the GPU and the buttons to itself.
     systemctl stop ${lib.concatStringsSep " " sessionUnits} sant-pad.service
@@ -165,6 +171,8 @@ lib.mkIf cfg.games.enable {
   systemd.tmpfiles.rules = [
     "L+ /bin/bash - - - - ${pkgs.bash}/bin/bash"
     "d /run/sant_play 0755 player users -"
+    # Where ports look for their PortMaster folder: the built-in port runner.
+    "L+ /opt/tools/PortMaster - - - - ${runner}"
   ];
 
   # 1 GB of memory: compressed swap in memory gives the larger games room.
