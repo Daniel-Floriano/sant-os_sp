@@ -1,11 +1,17 @@
-//! Sant OS, Rust version. Usage: sant_os [folder] | --contacts [folder] | --selftest | --version
-mod app; mod cal; mod doc; mod files; mod image; mod markup; mod places; mod term; mod text; mod vcf; mod zip;
+//! Sant OS, Rust version. Usage: sant_os [folder] | --contacts [folder] | --selftest | --soundtest out.wav [piece] [seconds] | --version
+mod app; mod cal; mod doc; mod files; mod image; mod markup; mod places; mod sound; mod sound_data; mod term; mod text; mod vcf; mod zip;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a1 = args.first().map(String::as_str).unwrap_or("");
     if a1 == "--version" || a1 == "-v" {
         println!("Sant OS {} (Rust: day and month views, People, Things, EPUB reader, focus mode, pictures)", app::VERSION);
+        return;
+    }
+    if a1 == "--soundtest" { // --soundtest out.wav [piece] [seconds]
+        let n = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let path = args.get(1).cloned().unwrap_or_else(|| "sant_os_soundtest.wav".into());
+        if let Err(e) = sound::test(&path, n(2, 0), n(3, 30)) { eprintln!("sant_os: {}: {}", path, e); std::process::exit(1); }
         return;
     }
     let root_arg = match a1 { "--contacts" => args.get(1).cloned(), "--selftest" => None, _ => args.first().cloned() }

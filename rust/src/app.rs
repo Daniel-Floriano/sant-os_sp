@@ -7,6 +7,7 @@ use crate::doc::{self, Doc};
 use crate::files::{self, Files};
 use crate::image;
 use crate::places::{Place, Places};
+use crate::sound;
 use crate::term::{Key, Screen, Term, BOLD, DIM, QUIT, RESIZED, REV, UNDER};
 use crate::text::{clip, dwidth, nchars, wrap};
 use crate::vcf::{Person, RS};
@@ -111,6 +112,10 @@ pub struct App {
     fb: Option<image::Fb>,
     size_cur: usize,
     size_sel: usize,
+    snd_on: bool,        // sound: button sounds, the music (a piece or none) and one volume; these apply at once
+    mus: Option<usize>,
+    volume: i32,
+    row: usize,          // the settings row chosen
     pane: Vec<(String, usize, String, char)>, // label, indent, text, style (b d n r)
 }
 
@@ -121,7 +126,7 @@ impl App {
             t: Term::new(), s: Screen::new(), w: 80, h: 24, y1: 0, ltop: 0, lbot: 0, ih: 2, slots: 1, lx: 0, lw: 24, px: 0, pw: 30,
             view: View::Day, home_view: View::Day, item: 0, lsel: [0; 3], libsel: 0, root_arg, selday: 0, today: 0, th: 0, tn: 0,
             msg: String::new(), help: true, quit: false, root_dir, root_err, files, people, things: Vec::new(), places, r: None,
-            pic: 0, fb: None, size_cur: 0, size_sel: 0, pane: Vec::new(),
+            pic: 0, fb: None, size_cur: 0, size_sel: 0, snd_on: true, mus: Some(0), volume: 6, row: 0, pane: Vec::new(),
         };
         a.build_things();
         a
@@ -520,6 +525,7 @@ impl App {
     fn port_play(&mut self, i: usize) {
         use std::process::{Command, Stdio};
         let path = self.things[i].path.clone();
+        sound::pause(true); // the game gets the sound device
         let st = Command::new("sant_play").arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         self.msg = match st {
             Ok(s) if s.success() => format!("Starting {}…", files::base_name(&path)),
@@ -527,6 +533,7 @@ impl App {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "Games are not installed on this system.".into(),
             _ => "The game could not start.".into(),
         };
+        sound::pause(false);
     }
 
     /// L1/R1 move a day on the home and month screens (L2/R2 are kept for the public/private switch).
@@ -645,42 +652,83 @@ impl App {
     }
     fn settings_path(&self) -> Option<PathBuf> { self.settings_dir().map(|r| r.join(".sant_os").join("settings")) }
 
-    fn settings_open(&mut self) {
+    fn settings_load(&mut self) {
         self.size_cur = 0;
         if let Some(text) = self.settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
             for line in text.lines() {
+                let line = line.trim_end();
                 if let Some(v) = line.strip_prefix("text_size=") {
-                    if let Some(i) = SIZES.iter().position(|s| v.starts_with(s)) { self.size_cur = i; }
+                    if let Some(i) = SIZES.iter().position(|s| v == *s) { self.size_cur = i; }
                 }
+                if let Some(v) = line.strip_prefix("sound=") { self.snd_on = v != "off"; }
+                if let Some(v) = line.strip_prefix("volume=") { self.volume = v.parse::<i32>().unwrap_or(6).clamp(0, 10); }
+                if let Some(v) = line.strip_prefix("music=") { self.mus = sound::pieces().iter().position(|p| p.key == v); }
             }
         }
+    }
+
+    fn settings_save(&self, size: usize) -> bool {
+        let dir = self.settings_dir().unwrap_or_else(|| ".".into()).join(".sant_os");
+        let _ = std::fs::create_dir_all(&dir);
+        let text = format!("text_size={}\nsound={}\nmusic={}\nvolume={}\n", SIZES[size], if self.snd_on { "on" } else { "off" },
+            self.mus.map_or("off", |i| sound::pieces()[i].key), self.volume);
+        self.settings_path().map_or(false, |p| std::fs::write(p, text).is_ok())
+    }
+
+    fn settings_open(&mut self) {
+        self.settings_load();
         self.size_sel = self.size_cur;
+        self.row = 0;
         self.view = View::Settings;
+    }
+
+    fn settings_row(&mut self, y: i64, row: usize, label: &str, value: &str, note: &str) {
+        let on = row == self.row;
+        self.put(y, 4, label, if on { BOLD } else { 0 });
+        self.put(y, 18, &if on { format!(" ◄ {} ► ", value) } else { format!("   {}   ", value) }, if on { REV | BOLD } else { 0 });
+        if !note.is_empty() { self.put(y + 1, 21, note, DIM); }
     }
 
     fn draw_settings(&mut self) {
         self.draw_frame();
         self.put(3, 3, "Settings", BOLD);
-        self.put(5, 4, "Text size", 0);
-        self.put(5, 16, &format!(" ◄ {} ► ", SIZES[self.size_sel]), REV | BOLD);
-        self.put(6, 16, SIZE_NOTE[self.size_sel], DIM);
-        self.draw_msg("[←→] Change  [A] Apply  [B] Back", "");
+        self.settings_row(5, 0, "Text size", SIZES[self.size_sel], SIZE_NOTE[self.size_sel]);
+        self.settings_row(8, 1, "Button sounds", if self.snd_on { "on" } else { "off" }, "");
+        let m = self.mus.map_or("off", |i| sound::pieces()[i].title);
+        self.settings_row(10, 2, "Music", m, "");
+        let bar: String = (0..10).map(|i| if i < self.volume { '■' } else { '□' }).collect();
+        self.settings_row(12, 3, "Volume", &format!("{} {}", bar, self.volume), "");
+        self.draw_msg(if self.row == 0 { "[↑↓] Choose  [←→] Change  [A] Apply  [B] Back" } else { "[↑↓] Choose  [←→] Change  [B] Back" }, "");
     }
 
     fn settings_key(&mut self, k: Key) {
+        let d: i32 = match k { Key::Left => -1, Key::Right => 1, _ => 0 };
         match k {
-            Key::Left => self.size_sel = self.size_sel.saturating_sub(1),
-            Key::Right => self.size_sel = (self.size_sel + 1).min(2),
+            Key::Up => self.row = self.row.saturating_sub(1),
+            Key::Down => self.row = (self.row + 1).min(3),
             Key::Back | Key::Menu => self.view = View::Day,
+            Key::Left | Key::Right if self.row == 0 => self.size_sel = (self.size_sel as i32 + d).clamp(0, 2) as usize,
+            Key::Left | Key::Right | Key::Enter if self.row > 0 => {
+                match self.row {
+                    1 => self.snd_on = !self.snd_on,
+                    2 => { // the pieces, then off
+                        let n = sound::pieces().len() as i32 + 1;
+                        let cur = self.mus.map_or(-1, |i| i as i32);
+                        let next = ((cur + 1 + if d != 0 { d } else { 1 }) % n + n) % n - 1;
+                        self.mus = if next < 0 { None } else { Some(next as usize) };
+                    }
+                    _ => self.volume = (self.volume + d).clamp(0, 10),
+                }
+                sound::apply(self.snd_on, self.mus, self.volume);
+                if !self.settings_save(self.size_cur) { self.msg = "Could not save the setting.".into(); }
+            }
             Key::Enter => {
                 if std::env::var("SANT_SESSION").map_or(true, |s| s != "kiosk") {
                     self.msg = "Text size only changes on the kiosk display.".into();
                     return;
                 }
                 if self.size_sel == self.size_cur { self.view = View::Day; return; }
-                let dir = self.settings_dir().unwrap_or_else(|| ".".into()).join(".sant_os");
-                let _ = std::fs::create_dir_all(&dir);
-                let saved = self.settings_path().map_or(false, |p| std::fs::write(p, format!("text_size={}\n", SIZES[self.size_sel])).is_ok());
+                let saved = self.settings_save(self.size_sel);
                 let rt = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/tmp".into());
                 let _ = std::fs::write(PathBuf::from(rt).join("sant_os-restart"), "");
                 if !saved { self.msg = "Could not save the setting.".into(); return; }
@@ -1144,6 +1192,7 @@ impl App {
 
     fn handle_key(&mut self, k: Key) {
         if k == Key::Quit && self.view != View::Picture { self.quit = true; return; }
+        sound::key(k);
         self.msg.clear();
         match k {
             Key::Select => self.help = !self.help,
@@ -1167,6 +1216,8 @@ impl App {
 
     pub fn run(&mut self) {
         self.t.start();
+        self.settings_load();
+        sound::apply(self.snd_on, self.mus, self.volume);
         self.update_today();
         self.selday = self.today;
         self.draw();
