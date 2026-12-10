@@ -94,7 +94,7 @@ let
   '';
 in
 {
-  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ./games.nix ];
+  imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ./sant_os-options.nix ./kiosk.nix ./trim.nix ./games.nix ./network.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
   system.stateVersion = "25.11";
