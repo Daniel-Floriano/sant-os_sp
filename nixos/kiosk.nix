@@ -90,7 +90,9 @@ lib.mkIf (config.sant_os.display == "kiosk") {
   };
   systemd.services."cage-tty1" = {
     wants = [ "boot-firmware.mount" ];
-    after = [ "boot-firmware.mount" "media-sant_files.mount" ];
+    # Not after the files card's mount: with no card in TF2 that waited 3 s for it on every boot.
+    # Sant OS follows the card in and out while it runs, so it can come up first.
+    after = [ "boot-firmware.mount" ];
     serviceConfig = { Restart = "always"; RestartSec = 2; };
     # If the kiosk cannot start (three failures in two minutes, say the display will not do KMS),
     # fall back to Sant OS on the text console, so the screen is never left black. Its log is in

@@ -153,7 +153,7 @@ lib.mkIf cfg.network.enable {
   systemd.services.sant_os-wifi-off = {
     description = "Sant OS: Wi-Fi radio off at boot";
     wantedBy = [ "multi-user.target" ];
-    after = [ "iwd.service" ]; requires = [ "iwd.service" ];
+    after = [ "iwd.service" "cage-tty1.service" ]; requires = [ "iwd.service" ];
     serviceConfig = { Type = "oneshot"; User = "player"; };
     script = "for _ in $(seq 1 15); do ${sant_wifi}/bin/sant_wifi off && exit 0; sleep 1; done; exit 1";
     path = [ pkgs.coreutils ];
@@ -192,7 +192,7 @@ lib.mkIf cfg.network.enable {
   systemd.services.sant_vpn = {
     description = "Sant OS: WireGuard VPN (import a .conf from the card, kill switch, tunnel up)";
     wantedBy = [ "multi-user.target" ];
-    after = [ "nftables.service" "boot-firmware.mount" "media-sant_files.mount" ];
+    after = [ "nftables.service" "boot-firmware.mount" "media-sant_files.mount" "cage-tty1.service" ];
     wants = [ "nftables.service" ];
     serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${sant_vpn}/bin/sant_vpn"; };
   };
@@ -225,6 +225,14 @@ lib.mkIf cfg.network.enable {
       </busconfig>
     '')
   ];
+
+  # ---- connections after the screen -------------------------------------------------------
+  # Connections load after Sant OS is on the screen: none of them is on the way to it, and on
+  # the SD card they would compete with it for the card and the CPU. (Nothing goes out before the
+  # kill switch: nftables still starts early, and Wi-Fi is off until asked for.)
+  systemd.services.bluetooth.after = [ "cage-tty1.service" ];
+  # (Not iwd or the clock: iwd comes before network.target and the clock before sysinit, both of
+  # which Sant OS's own start waits on, so ordering them after it would be a loop.)
 
   # ---- nothing listens ---------------------------------------------------------------------
   services.openssh.enable = lib.mkForce false;
