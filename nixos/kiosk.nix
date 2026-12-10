@@ -82,6 +82,7 @@ lib.mkIf (config.sant_os.display == "kiosk") {
     conflicts = [ "getty@tty1.service" ];
     environment = { TERM = "linux"; };
     serviceConfig = {
+      ExecStartPre = "-${pkgs.kbd}/bin/setfont -C /dev/tty1 ${fonts}/share/consolefonts/opendyslexic-mono-8x16.psf";
       ExecStart = "${pkgs.bash}/bin/bash -c '. /etc/sant_os/root.sh; exec /run/current-system/sw/bin/sant_os'";
       User = "player";
       TTYPath = "/dev/tty1"; TTYReset = "yes"; TTYVHangup = "yes";
@@ -90,6 +91,9 @@ lib.mkIf (config.sant_os.display == "kiosk") {
     };
   };
   systemd.defaultUnit = "graphical.target";
+  # The kiosk covers the text console, so it is not set up at boot (systemd-vconsole-setup took
+  # 2.6 s on the way to the kiosk). The fallback above loads the console font itself.
+  console.enable = false;
   hardware.graphics.enable = lib.mkDefault false;   # pixman needs no Mesa drivers (games.nix adds them)
 
   fonts = {
