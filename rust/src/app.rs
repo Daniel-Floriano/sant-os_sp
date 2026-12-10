@@ -139,7 +139,9 @@ impl App {
                 let mut title = files::base_name(&path);
                 let b = title.as_bytes();
                 let mut day = None;
-                if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && (b.len() == 10 || b[10] == b'_' || b[10] == b'.')
+                // the day it belongs to: a name starting YYYY.MM.DD (Daniel's naming: "2026.12.24.18.00 - Dinner -
+                // Mum.ics") or YYYY-MM-DD, then the end or one of '.', ' ', '-', '_'
+                if b.len() >= 10 && (b[4] == b'.' || b[4] == b'-') && b[7] == b[4] && (b.len() == 10 || b". -_".contains(&b[10]))
                     && (0..10).all(|i| i == 4 || i == 7 || b[i].is_ascii_digit()) {
                     let (y, m, d): (i64, i64, i64) = (title[..4].parse().unwrap(), title[5..7].parse().unwrap(), title[8..10].parse().unwrap());
                     if (1..=12).contains(&m) && d >= 1 && d <= month_len(y, m) { day = Some(days_from_civil(y, m, d)); }
