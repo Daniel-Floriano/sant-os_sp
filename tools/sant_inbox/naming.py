@@ -1,67 +1,168 @@
-"""naming.py: the naming convention, in one place.
+"""naming.py: Daniel's naming convention, in one place.
 
-sant_inbox.py reads a file and hands decide() what it found. decide() answers with the new name,
-or with None and a reason, which sends the file to review. Every file sits at the card's root (no
-folders), so the name alone has to say what the file is and keep it unique. Change only this file to
-change the convention.
+From the "File naming rules handoff" doc (renaming project, 2026-12-10). sant_inbox.py reads a file
+and hands decide() what it found; decide() answers with the new name and any flags, or with None
+and the reason, which sends the file to review. Change only this file to change the convention.
 
-THESE RULES ARE PLACEHOLDERS until Daniel's handoff file from the renaming project replaces them.
-For now: the day first (2026-12-09), then the title, lowercase with underscores (CLAUDE.md).
+Parts are joined by " - ". Date parts are joined by dots and zero-padded.
+  Documents, frequent (receipts, invoices, statements, letters, emails):
+      YYYY.MM.DD[.HH.MM] - Type - Sender[ - Person]          2026.12.07.03.38 - Receipt - Anthropic
+  Documents, infrequent or official (agencies, schools, certificates, licenses):
+      YYYY.MM.DD[.HH.MM] - Source - [Sub-unit - ]Type[ - Signed][ - Person]
+                          2025.10.31 - State of Alaska - Dept. of Motor Vehicles - Temporary Drivers License
+  Photos:  YYYY.MM.DD.HH.MM.SS[-n].ext   from EXIF DateTimeOriginal, local time, extension as it was
+  Books:   (YYYY) - Author, Author - (Series)[##] - Title.epub
+Not in the handoff yet (my stopgap, same style): events YYYY.MM.DD[.HH.MM] - Summary.ics,
+notes YYYY.MM.DD - Title.md, contacts Full Name.vcf.
 
-What the app needs (from c/files.c and rust/src/files.rs, both versions alike):
-  - It reads every file under sant-files/, in any folder, and sorts it by extension only.
-    People = .vcf, Things = .epub (books), .png .jpg .jpeg .gif .bmp (pictures), .md .txt (notes).
-    .ics .csv .mkv .flac .ffv1 are counted but not shown yet. Places is not built yet.
-    PDF, DOCX and the rest are not shown at all.
-  - The app ignores folders, and on the files card everything sits at the root, so the name alone
-    tells files apart. Names starting with a dot are skipped.
-  - Lists are sorted by file name, case ignored, and notes and pictures show the name without its
-    extension as the title. Books show the title inside the EPUB, not the file name.
-  - The card is FAT, so : * ? " < > | \\ are not allowed in names.
-  - Your place in a book is kept by its path, so a book should keep its name once it is on the card.
+Daniel has no folders: everything sits at the card's root and Sant OS reads the day off the start
+of the name for the calendar. On a clash: photos get -n, everything else " (n)"; never overwrite.
 
-info has: path, ext (".pdf"), kind ("book" "picture" "note" "person" "event" "document" "other"),
-title, author, date ("2026-12-09" or ""), text (first part of the text, or OCR), how ("metadata",
-"text", "ocr" or "").
+info has: name (the original file name), ext (as it was, ".JPG"), kind ("book" "photo" "document"
+"note" "event" "person" "other"), text, and per kind:
+  photo     taken "2022:05:28 06:23:29" (EXIF DateTimeOriginal)
+  book      title, authors [..], editors [..], series, series_index, year, added_year
+  event     title, start "20261224T180000"
+  person    title
+  document  title, text_date, name_date, meta_date: each (YYYY.MM.DD, HH.MM or "")
 """
-import datetime, re
+import re
 
-KINDS = ("person", "event", "book", "picture", "note", "document")   # kinds it names; the rest go to review
+# Documents. Grow these lists as new kinds of mail come in; a document is named only when its type
+# and its sender are both found, otherwise it goes to review for Daniel.
+FREQUENT_TYPES = ["Receipt", "Invoice", "Statement", "Letter", "Email"]
+OFFICIAL_TYPES = ["Temporary Drivers License", "License Renewal", "Syllabus", "Certificate", "License"]
+SENDERS = {  # text to look for (lowercase) -> the name parts, broadest first
+    "anthropic": "Anthropic",
+    "division of motor vehicles": "State of Alaska - Dept. of Motor Vehicles",
+    "office of children's services": "State of Alaska - Dept. of Health and Social Services - Office of Child Services",
+    "nazarene bible college": "Nazarene Bible College",
+}
+PEOPLE = ["Daniel Santos"]   # full names to end a document with when it is about them
+
+MAX = 255
 
 
-def clean(s, n=60):
-    """Lowercase with underscores, safe on FAT: 'Ada Lovelace: Notes' -> 'ada_lovelace_notes'."""
-    s = re.sub(r"[^\w]+", "_", s.lower(), flags=re.UNICODE).strip("_")
-    return s[:n].rstrip("_")
+def safe(s):
+    """Drop what macOS and the FAT card refuse in a name. Apostrophes, ampersands and commas stay."""
+    s = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "", s)
+    return re.sub(r"\s+", " ", s).strip()
 
 
-def first_line(text):
-    for line in text.splitlines():
-        line = line.strip(" #\t")
-        if len(line) >= 3:
-            return line
-    return ""
+def title_text(t):
+    """A colon becomes ' - ', except in a verse reference, where it becomes a dot (Mark 1-8:26)."""
+    t = re.sub(r"(\d):(\d)", r"\1.\2", t)
+    return safe(re.sub(r"\s*:\s*", " - ", t))
+
+
+def person(n):
+    """'Charlesworth, James H.' or 'Charlesworth| James H.;' -> 'James H. Charlesworth'."""
+    n = n.replace("|", ",").strip(" ;")
+    if n.count(",") == 1 and not re.search(r",\s*(Jr|Sr|I+|IV)\.?$", n):
+        last, first = [x.strip() for x in n.split(",")]
+        n = first + " " + last
+    return safe(n)
+
+
+def series_number(i):
+    x = float(i)
+    return "%02d" % x if x == int(x) else "%04.1f" % x
+
+
+def book(info, flags):
+    if not info["year"]:
+        return None, "no publication year in the EPUB (look it up: copyright page, publisher)"
+    if info["added_year"] and info["year"] > info["added_year"]:
+        return None, "year %s is after the book was added, so it is a placeholder (look it up)" % info["year"]
+    names = info["authors"] or info["editors"]
+    if not names or not info["title"]:
+        return None, "book with no %s" % ("author" if not names else "title")
+    if not info["authors"]:
+        flags.append("editors used as authors")
+    parts = ["(%s)" % info["year"], ", ".join(person(n) for n in names)]
+    if info["series"]:
+        idx = series_number(info["series_index"]) if info["series_index"] else ""
+        parts.append("(%s)%s" % (safe(info["series"]), "[%s]" % idx if idx else ""))
+    parts.append(title_text(info["title"]))
+    flags.append("named from the EPUB's own metadata")
+    return " - ".join(parts), ""
+
+
+def photo(info, flags):
+    m = re.match(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)", info.get("taken", ""))
+    if not m:
+        return None, "picture with no camera date: treat it as a scan"
+    return ".".join(m.groups()), ""
+
+
+def stamp(d):
+    """(YYYY.MM.DD, HH.MM) -> 'YYYY.MM.DD.HH.MM', or the date alone."""
+    return d[0] + ("." + d[1] if d[1] else "")
+
+
+def document(info, flags):
+    when = info["text_date"] or info["name_date"] or info["meta_date"]    # content, old name, metadata
+    if not when:
+        return None, "no date found in the document, its old name or its metadata"
+    if not info["text_date"]:
+        flags.append("date from the %s" % ("old file name" if info["name_date"] else "file's metadata"))
+    text = info["text"].lower()
+    kind = next((t for t in FREQUENT_TYPES + OFFICIAL_TYPES if re.search(r"\b%s\b" % t.lower(), text)), "")
+    sender = next((v for k, v in SENDERS.items() if k in text), "")
+    if not kind or not sender:
+        return None, "found %s; add it to naming.py or name it yourself" % (
+            "type %s but no known sender" % kind if kind else "sender %s but no document type" % sender if sender
+            else "neither type nor sender")
+    parts = [stamp(when)] + ([kind, sender] if kind in FREQUENT_TYPES else [sender, kind])
+    if kind not in FREQUENT_TYPES and re.search(r"/s/|\bsigned\b|signature:", text):
+        parts.append("Signed")
+        flags.append("check 'Signed'")
+    who = next((p for p in PEOPLE if p.lower() in text), "")
+    if who:
+        parts.append(who)
+        flags.append("check the person")
+    return " - ".join(parts), ""
+
+
+def event(info, flags):
+    m = re.match(r"(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d))?", info.get("start", ""))
+    if not m or not info["title"]:
+        return None, "event with no %s" % ("date" if not m else "summary")
+    d = ".".join(m.groups()[:3]) + ("." + ".".join(m.groups()[3:]) if m.group(4) else "")
+    return d + " - " + title_text(info["title"]), ""
+
+
+def note(info, flags):
+    when = info.get("text_date") or info.get("name_date")
+    title = next((l.strip(" #\t") for l in info["text"].splitlines() if len(l.strip(" #\t")) >= 3), "")
+    if not when or not title:
+        return None, "note with no %s" % ("date" if not when else "title")
+    return stamp(when) + " - " + title_text(title)[:120], ""
+
+
+def contact(info, flags):
+    return (person(info["title"]), "") if info["title"] else (None, "contact with no name")
+
+
+RULES = {"book": book, "photo": photo, "document": document, "event": event, "note": note, "person": contact}
 
 
 def decide(info):
-    """Every name starts with its day, 2026-12-09, because Sant OS puts each file in the calendar
-    on the day its name starts with. Books and contacts have no day of their own that fits, so
-    they get the day they were filed. Anything else without a sure date goes to review."""
-    if info["kind"] not in KINDS:
+    """(new name with extension, flags) or (None, why it goes to review)."""
+    rule = RULES.get(info["kind"])
+    if not rule:
         return None, "not a kind Sant OS knows"
-    title = info["title"] or first_line(info["text"])
-    date = info["date"]
-    if info["kind"] in ("book", "person"):
-        if not title:
-            return None, "%s with no %s" % (("book", "title") if info["kind"] == "book" else ("contact", "name"))
-        date = datetime.date.today().isoformat()
-        parts = [date, clean(info["author"], 30), clean(title)]
-    elif info["kind"] == "picture" and info["how"] == "metadata":
-        parts = [date, clean(title) or "photo"]
-    else:
-        if not title or not date:
-            return None, "no %s found" % ("title" if not title else "date")
-        parts = [date, clean(title)]
-    if not re.match(r"\d{4}-\d\d-\d\d$", parts[0] or ""):
-        return None, "no date found"
-    return "_".join(p for p in parts if p) + info["ext"], ""
+    flags = []
+    name, why = rule(info, flags)
+    if not name:
+        return None, why
+    name = name + (info["ext"] if info["kind"] == "photo" else info["ext"].lower())
+    if len(name.encode()) > MAX:
+        return None, "name longer than %d bytes: %s" % (MAX, name)
+    return name, "; ".join(flags)
+
+
+def clash(name, n, kind):
+    """The n-th name for a file whose name is taken: photos -n, everything else ' (n)'."""
+    base, ext = re.match(r"(.*?)(\.[^.]*)?$", name).groups()
+    return "%s%s%d%s%s" % (base, "-" if kind == "photo" else " (", n, "" if kind == "photo" else ")", ext or "")
