@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-image
+  group: build-image-${{ github.ref }}   # one build per branch; a new one replaces it
   cancel-in-progress: true
 
 jobs:
