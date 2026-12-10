@@ -34,7 +34,18 @@ let
     mountpoint -q "$d" || exit 0
     for delay in 15 60 120; do      # not at 0 s: the SD card is busy booting then
       sleep "$delay"
-      [ "$delay" = 15 ] && ${batteryLog} boot
+      if [ "$delay" = 15 ]; then
+        ${batteryLog} boot
+        # How the last session ended: the whole journal of the boot before this one (from the root
+        # partition, which a Mac cannot read), and the list of boots. A crash shows as a journal
+        # that just stops; a clean switch-off ends with "Power key pressed" and the shutdown.
+        journalctl --list-boots --no-pager > "$d/boots.txt" 2>&1
+        journalctl -b -1 -o short-monotonic --no-pager > "$d/journal-previous.txt" 2>&1
+        # A kernel crash (panic or oops) caught in memory and kept across the reboot (pstore).
+        if ls /var/lib/systemd/pstore/* /sys/fs/pstore/* >/dev/null 2>&1; then
+          cat /var/lib/systemd/pstore/*/* /sys/fs/pstore/* > "$d/kernel-crash.txt" 2>/dev/null
+        fi
+      fi
       dmesg > "$d/dmesg.txt" 2>&1
       cat /proc/bus/input/devices > "$d/input-devices.txt" 2>&1
       {
@@ -67,9 +78,20 @@ let
       done
   '';
 
+  # One line: the battery's charge, voltage and current, and whether a charger is in.
+  batteryNow = pkgs.writeShellScript "sant_os-battery-now" ''
+    cap=; for b in /sys/class/power_supply/*; do
+      case $(cat $b/type 2>/dev/null) in
+        Battery) cap=$(cat $b/capacity 2>/dev/null) st=$(cat $b/status 2>/dev/null)
+                 uv=$(cat $b/voltage_now 2>/dev/null) ua=$(cat $b/current_now 2>/dev/null) ;;
+        USB|Mains) [ "$(cat $b/online 2>/dev/null)" = 1 ] && usb=in ;;
+      esac
+    done
+    echo "battery=''${cap:-?}% ''${st:-} volts=$(( ''${uv:-0} / 1000 ))mV current=$(( ''${ua:-0} / 1000 ))mA charger=''${usb:-out}"
+  '';
+
   batteryLog = pkgs.writeShellScript "sant_os-battery-log" ''
-    cap=; for b in /sys/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && cap=$(cat $b/capacity) st=$(cat $b/status); done
-    echo "$(${pkgs.coreutils}/bin/date '+%F %T') $1 battery=''${cap:-?}% ''${st:-} sleep=$(cat /sys/power/mem_sleep 2>/dev/null)" >> /boot/firmware/battery-log.txt
+    echo "$(${pkgs.coreutils}/bin/date '+%F %T') $1 $(${batteryNow}) sleep=$(cat /sys/power/mem_sleep 2>/dev/null)" >> /boot/firmware/battery-log.txt
     sync
   '';
 
@@ -243,6 +265,17 @@ in
     before = [ "sleep.target" ];
     unitConfig.StopWhenUnneeded = true;
     serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${batteryLog} sleep"; ExecStop = "${batteryLog} wake"; };
+  };
+
+  # Crash evidence on the root partition's journal (copied to journal-previous.txt at the next boot):
+  # the journal reaches the card every 15 s instead of every 5 minutes, so a sudden power cut loses
+  # little, and the battery is noted there every minute, so a battery that sags shows before the end.
+  services.journald.extraConfig = "SyncIntervalSec=15s";
+  systemd.services.sant_os-battery-watch = {
+    description = "Sant OS: note the battery in the journal every minute";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = { Type = "simple"; Nice = 10; };
+    script = "while :; do ${batteryNow}; sleep 60; done";
   };
 
   systemd.services.sant-pad = {
