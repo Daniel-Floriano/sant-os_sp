@@ -24,6 +24,12 @@
  *                                 (Sant OS touches it while focus mode plays)
  *
  * In every mode the volume keys run "$SANT_VOLUME up" / "$SANT_VOLUME down", when it is set.
+ *
+ * Every press reaches the virtual keyboard as a whole tap (key down, key up), so nothing
+ * downstream ever sees a key held: the terminal's own fast key repeat (25 a second under the
+ * kiosk) never starts. Holding the D-pad, L1 or R1 repeats here instead, at a pace the screen keeps
+ * up with: the first repeat after REPEAT_DELAY_MS, then one every REPEAT_EVERY_MS. Other buttons
+ * never repeat.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -73,6 +79,11 @@ static volatile sig_atomic_t stop;
 static FILE *logfp;
 static int  log_budget = 600;        /* keep the log small */
 
+#define REPEAT_DELAY_MS 450
+#define REPEAT_EVERY_MS 160
+static int    held_key;                /* the repeating key being held (0: none) */
+static double held_next;               /* when it repeats next (now_s() clock) */
+
 static int bit_set(const unsigned char *bits, int bit) { return (bits[bit / 8] >> (bit % 8)) & 1; }
 
 /* Write one line to the log file (if there is one) and force it to the card, so it survives a power-off. */
@@ -113,10 +124,44 @@ static void emit(int type, int code, int value)
     if (write(ufd, &ev, sizeof ev) < 0) perror("sant-pad: uinput write");
 }
 
+static void tap(int key)
+{
+    emit(EV_KEY, key, 1);
+    emit(EV_SYN, SYN_REPORT, 0);
+    emit(EV_KEY, key, 0);
+    emit(EV_SYN, SYN_REPORT, 0);
+}
+
+static double now_s(void);
+static int repeats(int key)
+{
+    return key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_PAGEUP || key == KEY_PAGEDOWN;
+}
+
+/* A button went down (value 1) or up (0): a tap on the way down, and the repeat follows the
+ * latest repeating button held. */
 static void press(int key, int value)
 {
-    emit(EV_KEY, key, value);
-    emit(EV_SYN, SYN_REPORT, 0);
+    if (value) {
+        tap(key);
+        if (repeats(key)) { held_key = key; held_next = now_s() + REPEAT_DELAY_MS / 1000.0; }
+    } else if (key == held_key) {
+        held_key = 0;
+    }
+}
+
+static void repeat_check(void)
+{
+    if (!held_key || now_s() < held_next) return;
+    tap(held_key);
+    held_next = now_s() + REPEAT_EVERY_MS / 1000.0;
+}
+
+static int poll_timeout(void)          /* ms until the next repeat, or the idle check's 2 s */
+{
+    if (!held_key) return 2000;
+    int ms = (int)((held_next - now_s()) * 1000) + 1;
+    return ms < 1 ? 1 : ms > 2000 ? 2000 : ms;
 }
 
 static int setup_uinput(void)
@@ -127,7 +172,7 @@ static int setup_uinput(void)
 
     ioctl(ufd, UI_SET_EVBIT, EV_KEY);
     ioctl(ufd, UI_SET_EVBIT, EV_SYN);
-    ioctl(ufd, UI_SET_EVBIT, EV_REP);          /* the kernel then repeats held keys for us */
+    /* No EV_REP: held keys repeat in press()/repeat_check(), not in the kernel or the terminal. */
     for (int i = 0; i < NMAP; i++) ioctl(ufd, UI_SET_KEYBIT, MAP[i].to);
 
     struct uinput_setup us;
@@ -267,9 +312,10 @@ int main(int argc, char **argv)
         scan();                                  /* devices can show up late; look again every pass */
         struct pollfd pf[MAXDEV];
         for (int i = 0; i < ndev; i++) { pf[i].fd = fds[i]; pf[i].events = POLLIN; pf[i].revents = 0; }
-        int r = poll(pf, (nfds_t)ndev, 2000);
+        int r = poll(pf, (nfds_t)ndev, poll_timeout());
         if (r < 0 && errno != EINTR) break;
         idle_check();
+        repeat_check();
         for (int i = 0; i < ndev && r > 0; i++) {
             if (!(pf[i].revents & POLLIN)) continue;
             struct input_event ev;

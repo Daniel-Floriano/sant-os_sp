@@ -101,6 +101,8 @@ void image_hide(void);
 /* ---- sound (sound.c): button sounds and background music; silent when there is no libasound ---- */
 void sound_apply(int sfx_on, int music, int vol);          /* music: piece index or -1; vol 0..10 */
 void sound_key(int k);                                     /* the sound of a button */
+long sound_music_pos(void);                              /* samples into the piece playing, or -1 */
+void sound_music_seek(long pos);                         /* the next sound_apply starts its piece there */
 void sound_pause(int on);                                  /* let go of the device while a game runs */
 int  sound_pieces(void);
 const char *sound_piece_key(int i);

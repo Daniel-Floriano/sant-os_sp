@@ -222,6 +222,50 @@ static int settings_save(int size)
     return f != NULL;
 }
 
+/* ---------- a text-size change without a gap ----------
+ * The kiosk's session (nixos/kiosk.nix) gives its process id in SANT_SESSION_PID. On a new size,
+ * Sant OS notes where the music is in $XDG_RUNTIME_DIR/sant_os-handoff and tells the session
+ * (SIGUSR1). The session opens a new foot window at the new size, with a new Sant OS that carries
+ * on the music from that place and opens on Settings; once it has drawn its first screen (the
+ * sant_os-ready file), the old window is closed. The new one waits for the sound device. */
+static char *runtime_file(const char *name)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    return xasprintf("%s/%s", rt && *rt ? rt : "/tmp", name);
+}
+
+static int handoff_send(void)
+{
+    const char *sp = getenv("SANT_SESSION_PID");
+    int pid = sp ? atoi(sp) : 0;
+    if (pid <= 1) return 0;
+    char *p = runtime_file("sant_os-handoff");
+    FILE *f = fopen(p, "w");
+    if (f) { fprintf(f, "%d %ld %lld\n", MUS, sound_music_pos(), now_ms()); fclose(f); }
+    free(p);
+    return kill(pid, SIGUSR1) == 0;
+}
+
+static int handoff_take(void)                             /* 1: this Sant OS follows a size change */
+{
+    char *p = runtime_file("sant_os-handoff");
+    FILE *f = fopen(p, "r");
+    int mus = -1, got = 0; long pos = -1; long long t = 0;
+    if (f) { got = fscanf(f, "%d %ld %lld", &mus, &pos, &t) == 3; fclose(f); unlink(p); }
+    free(p);
+    long long age = now_ms() - t;
+    if (!got || age < 0 || age > 15000) return 0;
+    if (mus == MUS && mus >= 0 && pos >= 0) sound_music_seek(pos + (long)(age * 22050 / 1000));
+    return 1;
+}
+
+static void handoff_ready(void)                           /* the first screen is up: the old window can go */
+{
+    char *p = runtime_file("sant_os-ready");
+    FILE *f = fopen(p, "w"); if (f) fclose(f);
+    free(p);
+}
+
 static void settings_open(void) { settings_load(); SIZE_SEL = SIZE_CUR; ROW = 0; VIEW = V_SETTINGS; }
 
 static void settings_row(int y, int row, const char *label, const char *value, const char *note)
@@ -270,11 +314,12 @@ static void settings_key(int k)
         if (!s || strcmp(s, "kiosk")) { snprintf(MSG, sizeof MSG, "Text size only changes on the kiosk display."); return; }
         if (SIZE_SEL == SIZE_CUR) { VIEW = V_DAY; return; }
         int ok = settings_save(SIZE_SEL);
-        const char *rt = getenv("XDG_RUNTIME_DIR");
+        if (!ok) { snprintf(MSG, sizeof MSG, "Could not save the setting."); return; }
+        if (handoff_send()) { SIZE_CUR = SIZE_SEL; snprintf(MSG, sizeof MSG, "Changing the text size…"); return; }
+        const char *rt = getenv("XDG_RUNTIME_DIR");     /* an older session: leave, and it starts Sant OS again */
         char *flag = xasprintf("%s/sant_os-restart", rt && *rt ? rt : "/tmp");
         FILE *g = fopen(flag, "w"); if (g) fclose(g);
         free(flag);
-        if (!ok) { snprintf(MSG, sizeof MSG, "Could not save the setting."); return; }
         RESTART = 1;                                       /* leave; the session starts Sant OS again */
     }
 }
@@ -382,10 +427,13 @@ int main(int argc, char **argv)
     sa.sa_handler = on_quit; sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     term_init();
     settings_load();
+    int resumed = handoff_take();
     sound_apply(SND_ON, MUS, VOLUME);
     update_today();
     SELDAY = TODAY;
+    if (resumed) settings_open();                          /* back where the size was changed */
     draw();
+    handoff_ready();
 
     while (!quit) {
         long timeout = 1000;                               /* keep the clock current */

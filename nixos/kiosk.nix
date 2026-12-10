@@ -17,23 +17,43 @@ let
   '';
 
   # What cage runs: Sant OS in a foot window, at the text size chosen in Sant OS's settings
-  # (Menu button). Changing the size saves it and leaves Sant OS, which starts again here in a
-  # new window. Quitting Sant OS (q) leaves a shell, for looking around.
+  # (Menu button). A new size opens a new foot window at that size while the old one stays on
+  # screen; the new Sant OS carries on the music from where it was and opens on Settings, and the
+  # old window closes once the new one has drawn (Sant OS sends SIGUSR1; see handoff in c/main.c).
+  # Quitting Sant OS (q) leaves a shell, for looking around.
   session = pkgs.writeShellScript "sant_os-session" ''
-    export SANT_SESSION=kiosk
-    flag=''${XDG_RUNTIME_DIR:-/tmp}/sant_os-restart
-    while :; do
+    export SANT_SESSION=kiosk SANT_SESSION_PID=$$
+    rt=''${XDG_RUNTIME_DIR:-/tmp}
+    flag=$rt/sant_os-restart ready=$rt/sant_os-ready
+    start() {
       . /etc/sant_os/root.sh                 # the TF2 files card if it is in, else the system card
       case $(sed -n 's/^text_size=//p' $SANT_HOME/.sant_os/settings 2>/dev/null) in
         medium) px=14 lh=15 ;;               # 64 x 24 cells
         large)  px=16 lh=18 ;;               # 53 x 20 cells
         *)      px=11 lh=12 ;;               # 80 x 30 cells, the same grid as the text console
       esac
-      rm -f "$flag"
+      rm -f "$flag" "$ready"
       ${pkgs.foot}/bin/foot --config=${footIni} \
         -o "main.font=OpenDyslexicMono:pixelsize=$px,DejaVu Sans Mono:pixelsize=$px,Noto Color Emoji:pixelsize=$px" \
-        -o "main.line-height=$lh" sant_os
-      [ -e "$flag" ] || break
+        -o "main.line-height=$lh" sant_os &
+      pid=$!
+    }
+    trap 'switch=1' USR1
+    start
+    while :; do
+      switch=
+      wait "$pid"                            # returns early when Sant OS asks for a new size
+      if [ -n "$switch" ]; then
+        old=$pid
+        start
+        i=0
+        while [ ! -e "$ready" ] && [ $i -lt 100 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+        kill "$old" 2>/dev/null
+        continue
+      fi
+      kill -0 "$pid" 2>/dev/null && continue
+      [ -e "$flag" ] && { start; continue; }   # the older way (the Rust build): Sant OS left to change size
+      break
     done
     exec ${pkgs.foot}/bin/foot --config=${footIni} ${pkgs.bashInteractive}/bin/bash -l
   '';

@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "sant_os.h"
 #include "sound_data.h"
 
@@ -183,6 +184,18 @@ static float MG, MT;                                      /* music gain and its 
 #define NOWANT (-99)
 static int WANT = NOWANT;                                 /* piece to switch to once faded out */
 
+static long SEEK = -1;                                     /* resume the first piece here (samples) */
+
+/* Jump into the piece at pos: notes that start from there on play; the ones already sounding are
+ * skipped, and the pad's slow attack fades the music in. */
+static void synth_seek(synth *s, long pos)
+{
+    if (!s->p || s->len <= 0) return;
+    pos %= s->len;
+    s->pos = pos; s->next = 0;
+    while (s->next < s->p->nn && (long)(s->p->n[s->next].start * 60.0f / s->p->bpm * SR) < pos) s->next++;
+}
+
 static void *LIB, *PCM;
 static int (*p_open)(void **, const char *, int, int);
 static int (*p_set)(void *, int, int, unsigned, unsigned, int, unsigned);
@@ -244,14 +257,28 @@ static void *player(void *arg)
             if (PCM) p_prepare(PCM);
         }
         if (!PCM) {
+            static int tries;
             if (p_open(&PCM, "default", 0, 0) < 0 || p_set(PCM, 2 /* S16_LE */, 3 /* RW interleaved */, 1, SR, 1, 60000) < 0) {
                 if (PCM) p_close(PCM);
-                PCM = NULL; BROKEN = 1;                    /* no device: stay silent from now on */
+                PCM = NULL;
+                /* Busy, as while the Sant OS before a text-size change still holds it: try again
+                 * for up to 8 s, keeping the music's place, before giving up. */
+                if (++tries < 80) {
+                    pthread_mutex_unlock(&MU);
+                    struct timespec ts = { 0, 100 * 1000000L }; nanosleep(&ts, NULL);
+                    pthread_mutex_lock(&MU);
+                    if (SY.p && MUSIC >= 0) { SY.pos += SR / 10; if (SY.pos >= SY.len) SY.pos -= SY.len; synth_seek(&SY, SY.pos); }
+                    for (int i = 0; i < NSFX; i++) SPOS[i] = -1;   /* a click that waited would come late */
+                    pthread_mutex_unlock(&MU);
+                    continue;
+                }
+                BROKEN = 1;                                /* no device: stay silent from now on */
                 for (int i = 0; i < NSFX; i++) SPOS[i] = -1;
                 MUSIC = -1; MT = MG = 0;
                 pthread_mutex_unlock(&MU);
                 return NULL;
             }
+            tries = 0;
         }
         mix(buf, BLOCK);
         void *pcm = PCM;
@@ -298,7 +325,11 @@ void sound_apply(int sfx_on, int music, int vol)
     if (music >= NPIECES) music = -1;
     if (music != (WANT != NOWANT ? WANT : MUSIC)) {
         if (MG > 0) { WANT = music; MT = 0; }              /* fade out, then switch */
-        else { MUSIC = music; WANT = NOWANT; synth_reset(&SY, music >= 0 ? &PIECES[music] : NULL); MT = music >= 0; }
+        else {
+            MUSIC = music; WANT = NOWANT; synth_reset(&SY, music >= 0 ? &PIECES[music] : NULL); MT = music >= 0;
+            if (SEEK >= 0 && music >= 0) synth_seek(&SY, SEEK);
+        }
+        SEEK = -1;
     }
     if ((MUSIC >= 0 || WANT >= 0) && VOL > 0) start();
     pthread_cond_signal(&CV);
@@ -315,6 +346,16 @@ void sound_key(int k)
     if (SFX_ON && VOL > 0 && !PAUSED) { start(); if (!BROKEN) { SPOS[(int)MAP[k]] = 0; pthread_cond_signal(&CV); } }
     pthread_mutex_unlock(&MU);
 }
+
+/* The music's place, for the next Sant OS to carry on from (text-size change). -1: no music. */
+long sound_music_pos(void)
+{
+    pthread_mutex_lock(&MU);
+    long p = MUSIC >= 0 && SY.p ? SY.pos : -1;
+    pthread_mutex_unlock(&MU);
+    return p;
+}
+void sound_music_seek(long pos) { pthread_mutex_lock(&MU); SEEK = pos; pthread_mutex_unlock(&MU); }
 
 void sound_pause(int on)                                   /* a game is running: let go of the device */
 {
