@@ -270,7 +270,7 @@ in
   # Crash evidence on the root partition's journal (copied to journal-previous.txt at the next boot):
   # the journal reaches the card every 15 s instead of every 5 minutes, so a sudden power cut loses
   # little, and the battery is noted there every minute, so a battery that sags shows before the end.
-  services.journald.extraConfig = "SyncIntervalSec=15s";
+  services.journald.settings.Journal.SyncIntervalSec = "15s";
   systemd.services.sant_os-battery-watch = {
     description = "Sant OS: note the battery in the journal every minute";
     wantedBy = [ "multi-user.target" ];
